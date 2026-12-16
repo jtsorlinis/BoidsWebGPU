@@ -1,10 +1,11 @@
 @binding(0) @group(0) var<uniform> params : Params;
-@binding(1) @group(0) var<storage, read> boidsIn : array<PackedBoid3d>;
-@binding(2) @group(0) var<storage, read_write> boidsOut : array<PackedBoid3d>;
+@binding(1) @group(0) var<storage, read> boidsIn : array<PackedBoid>;
+@binding(2) @group(0) var<storage, read_write> boidsOut : array<PackedBoid>;
 @binding(3) @group(0) var<storage, read> sortedIndices : array<u32>;
 @binding(4) @group(0) var<storage, read> gridOffsets : array<u32>;
 @binding(5) @group(0) var<storage, read_write> gridOffsetsIn : array<atomic<u32>>;
-@binding(6) @group(0) var<storage, read_write> grid : array<vec2<u32>>;
+@binding(6) @group(0) var<storage, read_write> grid : array<u32>;
+@binding(7) @group(0) var<storage, read_write> shadowDraw : array<u32>;
 
 // Neighbour rows staged once per group, as (pos, vel.x) and vel.yz
 var<workgroup> tilePosVelX : array<vec4<f32>, tileSize>;
@@ -23,7 +24,7 @@ fn addNeighbour(pos: vec3<f32>, otherPos: vec3<f32>, otherVel: vec3<f32>, center
   }
 }
 
-fn mergedBehaviours(boid: ptr<function, Boid3d>, localID: u32, firstCell: u32, lastCell: u32) {
+fn mergedBehaviours(boid: ptr<function, Boid3d>, localID: u32) {
   var center : vec3<f32> = vec3<f32>();
   var close : vec3<f32> = vec3<f32>();
   var avgVel : vec3<f32> = vec3<f32>();
@@ -31,6 +32,7 @@ fn mergedBehaviours(boid: ptr<function, Boid3d>, localID: u32, firstCell: u32, l
 
   let pos = (*boid).pos;
   let cell = getGridID(pos);
+  let cells = groupCells(cell, localID);
   let zStep = i32(params.gridDimX * params.gridDimY);
 
   // Loop around own cell (3x3x3 neighborhood). The group's boids are sorted
@@ -41,11 +43,14 @@ fn mergedBehaviours(boid: ptr<function, Boid3d>, localID: u32, firstCell: u32, l
       let row = u32(z * zStep + y * i32(params.gridDimX));
       let start = gridOffsets[cell + row - 2u];
       let end = gridOffsets[cell + row + 3u];
-      let tileStart = gridOffsets[firstCell + row - 2u];
-      let tileCount = gridOffsets[lastCell + row + 3u] - tileStart;
+      let tileStart = gridOffsets[cells.x + row - 2u];
+      let tileCount = gridOffsets[cells.y + row + 3u] - tileStart;
       let tiled = tileCount <= tileSize;
 
-      workgroupBarrier();
+      // Wait for readers before reusing the tile. The first row has none.
+      if (z != -1 || y != -1) {
+        workgroupBarrier();
+      }
       if (tiled) {
         for (var s = 0u; s < stagePasses; s += 1u) {
           let k = localID + s * searchBlockSize;
@@ -141,10 +146,8 @@ fn main(@builtin(workgroup_id) GroupID : vec3<u32>, @builtin(local_invocation_in
   let last = min(first + searchBlockSize, params.numBoids) - 1u;
   let index = first + localID;
   var boid = unpackBoid(boidsIn[sortedIndices[min(index, last)]]);
-  let firstCell = getGridID(unpackBoid(boidsIn[sortedIndices[first]]).pos);
-  let lastCell = getGridID(unpackBoid(boidsIn[sortedIndices[last]]).pos);
 
-  mergedBehaviours(&boid, localID, firstCell, lastCell);
+  mergedBehaviours(&boid, localID);
   limitSpeed(&boid);
   keepInBounds(&boid);
 
@@ -156,6 +159,18 @@ fn main(@builtin(workgroup_id) GroupID : vec3<u32>, @builtin(local_invocation_in
 
     // Bin the boid into next frame's grid, saving a separate update grid pass
     let cell = getGridID(boid.pos);
-    grid[index] = vec2<u32>(cell, atomicAdd(&gridOffsetsIn[cell], 1u));
+    grid[index] = packSlot(cell, atomicAdd(&gridOffsetsIn[cell], 1u));
+  }
+
+  // The output is in the input grid's cell order, with z as the major axis.
+  // Round up to whole instances so we only omit entire out-of-range batches.
+  if (index == 0u) {
+    var count = params.numBoids;
+    let plane = i32(floor(params.shadowZ * params.gridInverseCellSize)) + i32(params.gridDimZ / 2u) + 1;
+    if (plane < i32(params.gridDimZ)) {
+      count = gridOffsets[u32(max(0, plane)) * params.gridDimX * params.gridDimY];
+    }
+    shadowDraw[0] = birdsPerInstance * 9u;
+    shadowDraw[1] = (count + birdsPerInstance - 1u) / birdsPerInstance;
   }
 }

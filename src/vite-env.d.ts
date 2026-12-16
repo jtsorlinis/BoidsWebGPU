@@ -4,5 +4,6 @@
 declare const GPUBufferUsage: {
   readonly COPY_DST: number;
   readonly UNIFORM: number;
+  readonly INDIRECT: number;
   readonly STORAGE: number;
 };

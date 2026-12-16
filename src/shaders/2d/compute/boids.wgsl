@@ -1,10 +1,10 @@
 @binding(0) @group(0) var<uniform> params : Params;
-@binding(1) @group(0) var<storage, read> boidsIn : array<vec4<f32>>;
-@binding(2) @group(0) var<storage, read_write> boidsOut : array<vec4<f32>>;
+@binding(1) @group(0) var<storage, read> boidsIn : array<PackedBoid>;
+@binding(2) @group(0) var<storage, read_write> boidsOut : array<PackedBoid>;
 @binding(3) @group(0) var<storage, read> sortedIndices : array<u32>;
 @binding(4) @group(0) var<storage, read> gridOffsets : array<u32>;
 @binding(5) @group(0) var<storage, read_write> gridOffsetsIn : array<atomic<u32>>;
-@binding(6) @group(0) var<storage, read_write> grid : array<vec2<u32>>;
+@binding(6) @group(0) var<storage, read_write> grid : array<u32>;
 // One packed rgba8 colour per pixel, rows from the bottom of the screen up.
 // Cleared to 0 each frame, which the display draws as the background.
 @binding(7) @group(0) var<storage, read_write> raster : array<u32>;
@@ -16,16 +16,16 @@ fn addNeighbour(pos: vec2<f32>, otherPos: vec2<f32>, otherVel: vec2<f32>, center
   let diff = pos - otherPos;
   let distSq = dot(diff, diff);
   if (distSq < params.visualRangeSq && distSq > 0.0) {
-    if (distSq < params.minDistanceSq) {
-      *close += diff * (1.0 / distSq - params.invMinDistanceSq);
-    }
     *center += otherPos;
     *avgVel += otherVel;
     *neighbours += 1u;
+    if (distSq < minDistanceSq) {
+      *close += diff * (1.0 / distSq - invMinDistanceSq);
+    }
   }
 }
 
-fn mergedBehaviours(boid: ptr<function, Boid>, localID: u32, firstCell: u32, lastCell: u32) {
+fn mergedBehaviours(boid: ptr<function, Boid>, localID: u32) {
   var center : vec2<f32> = vec2<f32>();
   var close : vec2<f32> = vec2<f32>();
   var avgVel : vec2<f32> = vec2<f32>();
@@ -33,6 +33,7 @@ fn mergedBehaviours(boid: ptr<function, Boid>, localID: u32, firstCell: u32, las
 
   let pos = (*boid).pos;
   let cell = getGridID(pos);
+  let cells = groupCells(cell, localID);
 
   // Loop around own cell. The group's boids are sorted by cell, so each row
   // they search together is one run of sorted indices, whose boids are staged
@@ -41,11 +42,14 @@ fn mergedBehaviours(boid: ptr<function, Boid>, localID: u32, firstCell: u32, las
     let row = u32(i * i32(params.gridDimX));
     let start = gridOffsets[cell + row - 2u];
     let end = gridOffsets[cell + row + 3u];
-    let tileStart = gridOffsets[firstCell + row - 2u];
-    let tileCount = gridOffsets[lastCell + row + 3u] - tileStart;
+    let tileStart = gridOffsets[cells.x + row - 2u];
+    let tileCount = gridOffsets[cells.y + row + 3u] - tileStart;
     let tiled = tileCount <= tileSize;
 
-    workgroupBarrier();
+    // Wait for readers before reusing the tile. The first row has none.
+    if (i != -1) {
+      workgroupBarrier();
+    }
     if (tiled) {
       for (var s = 0u; s < stagePasses; s += 1u) {
         let k = localID + s * searchBlockSize;
@@ -134,10 +138,8 @@ fn main(@builtin(workgroup_id) GroupID : vec3<u32>, @builtin(local_invocation_in
   let last = min(first + searchBlockSize, params.numBoids) - 1u;
   let index = first + localID;
   var boid = unpackBoid(boidsIn[sortedIndices[min(index, last)]]);
-  let firstCell = getGridID(boidsIn[sortedIndices[first]].xy);
-  let lastCell = getGridID(boidsIn[sortedIndices[last]].xy);
 
-  mergedBehaviours(&boid, localID, firstCell, lastCell);
+  mergedBehaviours(&boid, localID);
   limitSpeed(&boid);
   keepInBounds(&boid);
 
@@ -149,7 +151,7 @@ fn main(@builtin(workgroup_id) GroupID : vec3<u32>, @builtin(local_invocation_in
 
     // Bin the boid into next frame's grid, saving a separate update grid pass
     let cell = getGridID(boid.pos);
-    grid[index] = vec2<u32>(cell, atomicAdd(&gridOffsetsIn[cell], 1u));
+    grid[index] = packSlot(cell, atomicAdd(&gridOffsetsIn[cell], 1u));
 
     // Drawing here saves a separate pass over every boid
     rasterizeBoid(boid);

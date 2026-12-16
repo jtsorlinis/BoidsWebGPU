@@ -6,12 +6,16 @@ import {
 } from "three/webgpu";
 import {
   Fn,
+  instanceIndex,
   mix,
   normalWorldGeometry,
   pow,
   sRGBTransferEOTF,
+  select,
   smoothstep,
   storage,
+  uint,
+  uniform,
   vec3,
   vertexIndex,
   wgslFn,
@@ -21,22 +25,21 @@ import include from "./boid3d.wgsl?raw";
 import boids3d from "./compute/boids3d.wgsl?raw";
 import generateBoids3d from "./compute/generateBoids3d.wgsl?raw";
 
+export const birdsPerInstance = 256;
+
 export const kernels3d: BoidKernels = {
   label: "3d",
   include,
   generateBoids: generateBoids3d,
-  boids: boids3d,
-  viewBindings: [],
-  // A PackedBoid3d
+  boids: `${boids3d}\nconst birdsPerInstance = ${birdsPerInstance}u;`,
+  viewBindings: ["shadowDraw"],
+  // A PackedBoid
   boidBytes: 24,
   searchBlockSize: 64,
-  // As big as it goes: past 5,376 bytes of shared memory a group, an RTX 4070 slows down
-  tileSize: 224,
+  // Keep the tile and shared cell range within 5,376 bytes on the RTX 4070
+  tileSize: 222,
   boidLimitPerGroup: 256,
 };
-
-// A boid is drawn as a triangle, or as a bird from above: a body and two wings
-export const boidVertices = (birds: boolean) => (birds ? 9 : 3);
 
 const triangleVertex = wgslFn(`
 fn triangleVertex(pos: vec3<f32>, vel: vec3<f32>, corner: u32) -> vec3<f32> {
@@ -130,11 +133,20 @@ export const createBoidMaterial = (
   numBoids: number,
   birds: boolean,
 ) => {
-  const vertices = boidVertices(birds);
   const boidVertex = birds ? birdVertex : triangleVertex;
-  // Each boid is 6 floats, see PackedBoid3d
+  // Each boid is 6 floats, see PackedBoid
   const packed = storage(boids, "float", numBoids * 6).toReadOnly();
-  const boid = vertexIndex.div(vertices).mul(6);
+  const vertices = birds ? 9 : 3;
+  let vertex = birds
+    ? instanceIndex.mul(birdsPerInstance * 9).add(vertexIndex)
+    : vertexIndex;
+  // Collapse any padding in the final instance to the first bird's beak.
+  if (birds && numBoids % birdsPerInstance !== 0) {
+    // A literal here would compile a new shader for every slider position.
+    const vertexCount = uniform(numBoids * vertices, "uint");
+    vertex = select(vertex.lessThan(vertexCount), vertex, uint(0));
+  }
+  const boid = vertex.div(vertices).mul(6);
 
   // Flat triangles, so their normals face whichever side is visible, and follow the wings
   const material = new MeshStandardNodeMaterial({
@@ -155,7 +167,7 @@ export const createBoidMaterial = (
       packed.element(boid.add(4)),
       packed.element(boid.add(5)),
     ),
-    corner: vertexIndex.mod(vertices),
+    corner: vertex.mod(vertices),
   });
   return material;
 };

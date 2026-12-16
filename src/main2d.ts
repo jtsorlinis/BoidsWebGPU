@@ -48,7 +48,7 @@ export const createSim = async (
     rasterWidth = width;
     rasterHeight = height;
     rasterMaterial = createRasterMaterial(
-      shareWithRenderer(renderer, rasterBuffer, 1),
+      shareWithRenderer(renderer, rasterBuffer),
       width,
       height,
       backgroundColour,

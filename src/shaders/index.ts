@@ -1,4 +1,5 @@
 import { ComputeShader } from "../gpu";
+import gridInclude from "./grid.wgsl?raw";
 import scanInclude from "./scan.wgsl?raw";
 import sumBlocks from "./compute/sumBlocks.wgsl?raw";
 import scanSums from "./compute/scanSums.wgsl?raw";
@@ -71,6 +72,7 @@ fn rand_pcg(input: u32, min: f32, max: f32) -> f32 {
 }
 
 ${kernels.include}
+${gridInclude}
 `;
 
 // Generates the grid offsets (prefix sum) from the cell counts, for 2D and 3D alike:

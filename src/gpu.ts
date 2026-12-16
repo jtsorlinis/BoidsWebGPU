@@ -97,9 +97,8 @@ export const createStorageBuffer = (device: GPUDevice, size: number) =>
 export const shareWithRenderer = (
   renderer: WebGPURenderer,
   buffer: GPUBuffer,
-  itemSize: number,
+  attribute = new StorageBufferAttribute(1, 1),
 ) => {
-  const attribute = new StorageBufferAttribute(1, itemSize);
   const backend = renderer.backend as unknown as {
     get(object: object): { buffer?: GPUBuffer };
   };

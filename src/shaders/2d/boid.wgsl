@@ -5,11 +5,13 @@ struct Boid {
   vel : vec2<f32>,
 };
 
-fn unpackBoid(boid: vec4<f32>) -> Boid {
+alias PackedBoid = vec4<f32>;
+
+fn unpackBoid(boid: PackedBoid) -> Boid {
   return Boid(boid.xy, boid.zw);
 }
 
-fn packBoid(boid: Boid) -> vec4<f32> {
+fn packBoid(boid: Boid) -> PackedBoid {
   return vec4<f32>(boid.pos, boid.vel);
 }
 

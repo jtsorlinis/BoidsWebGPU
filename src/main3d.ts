@@ -1,8 +1,11 @@
 import {
+  Box3,
   BufferGeometry,
   Color,
   DirectionalLight,
   HemisphereLight,
+  IndirectStorageBufferAttribute,
+  InstancedBufferGeometry,
   Mesh,
   MeshStandardNodeMaterial,
   type Node,
@@ -26,7 +29,7 @@ import { createCamera3D } from "./cameras";
 import { createBoidCompute, edgeMargin, visualRange } from "./compute";
 import { type GPUContext, shareWithRenderer } from "./gpu";
 import {
-  boidVertices,
+  birdsPerInstance,
   createBoidMaterial,
   kernels3d,
   skyNode,
@@ -56,7 +59,18 @@ export const createSim = async (
   const compute = await createBoidCompute(device, kernels3d, {
     zBound: "f32",
     gridDimZ: "u32",
+    shadowZ: "f32",
   });
+
+  // One indexed draw for the near cascade. The GPU fills in the counts and
+  // the three offsets stay zero.
+  const shadowDraw = device.createBuffer({
+    size: 20,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+  });
+  const indirect = new IndirectStorageBufferAttribute(new Uint32Array(5), 1);
+  shareWithRenderer(renderer, shadowDraw, indirect);
+  compute.setViewBuffers({ shadowDraw });
 
   const scene = new Scene();
   scene.backgroundNode = skyNode;
@@ -107,25 +121,43 @@ export const createSim = async (
   floor.receiveShadow = true;
   scene.add(floor);
 
-  // No attributes, the boid material places every vertex. three warns that there's no
-  // position attribute each time it builds the boid shaders, but draws the range given.
-  const boidGeometry = new BufferGeometry();
-  const boidMesh = new Mesh(boidGeometry);
-  boidMesh.frustumCulled = false;
-  boidMesh.castShadow = true;
-  boidMesh.receiveShadow = true;
-  // The shadow maps are only sampled for depth, so skip writing their colour target
-  boidMesh.onBeforeShadow = (
-    _renderer,
-    _object,
-    _camera,
-    _shadowCamera,
-    _geometry,
-    depthMaterial,
-  ) => {
-    depthMaterial.colorWrite = false;
+  const triangles = new BufferGeometry();
+  const birdGeometry = new InstancedBufferGeometry();
+  const indexCount = birdsPerInstance * 9;
+  // Each wing starts with the same two points on the spine. Share both for
+  // depth. In the colour pass keep one separate so the wings still get
+  // independent flat normals on Metal. Batch many birds per instance.
+  const indices = [];
+  for (const root of [4, 7]) {
+    for (let i = 0; i < birdsPerInstance; ++i) {
+      for (const corner of [0, 1, 2, 3, 4, 5, 3, root, 8]) {
+        indices.push(i * 9 + corner);
+      }
+    }
+  }
+  birdGeometry.setIndex(indices);
+  birdGeometry.setDrawRange(indexCount, indexCount);
+
+  // Three caches the shadow material per mesh. Keep the position shader
+  // and buffer fixed for each mesh, including when switching shapes.
+  const createMesh = (material: MeshStandardNodeMaterial, birds: boolean) => {
+    const mesh = new Mesh(birds ? birdGeometry : triangles, material);
+    mesh.frustumCulled = false;
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.onBeforeShadow = (_renderer, _object, _camera, camera, geometry, depth) => {
+      depth.colorWrite = false;
+      if (!birds) return;
+      geometry.setDrawRange(0, indexCount);
+      if (camera === csm.lights[0].shadow!.camera) geometry.setIndirect(indirect);
+    };
+    mesh.onAfterShadow = () => {
+      if (!birds) return;
+      birdGeometry.setIndirect(null);
+      birdGeometry.setDrawRange(indexCount, indexCount);
+    };
+    scene.add(mesh);
+    return mesh;
   };
-  scene.add(boidMesh);
 
   let numBoids = initialBoids;
   let pendingNumBoids = 0;
@@ -133,20 +165,54 @@ export const createSim = async (
   let viewHeight = 0;
 
   // One of each for each boid buffer, the boids are drawn from whichever was just written
-  let triangleMaterials: MeshStandardNodeMaterial[] = [];
-  let birdMaterials: MeshStandardNodeMaterial[] = [];
+  let triangleMeshes: ReturnType<typeof createMesh>[] = [];
+  let birdMeshes: typeof triangleMeshes = [];
   // On to begin with, like the card's switch
   let birds = true;
 
   // Draws the boids just written, as the shape picked
   const showBoids = () => {
-    boidMesh.material = (birds ? birdMaterials : triangleMaterials)[compute.current];
-    boidGeometry.setDrawRange(0, numBoids * boidVertices(birds));
+    for (let i = 0; i < birdMeshes.length; ++i) {
+      birdMeshes[i].visible = birds && compute.current === i;
+      triangleMeshes[i].visible = !birds && compute.current === i;
+    }
   };
 
-  const disposeMaterials = () => {
-    for (const material of [...triangleMaterials, ...birdMaterials]) {
-      material.dispose();
+  const disposeMeshes = () => {
+    for (const mesh of [...triangleMeshes, ...birdMeshes]) {
+      scene.remove(mesh);
+      mesh.material.dispose();
+    }
+  };
+
+  const receivers = new Box3();
+  const viewBounds = new Box3();
+
+  // A cascade is sampled only at its slice of camera depth. Skip its shadow
+  // pass when neither the floor nor the flock can receive a shadow there.
+  const updateShadowVisibility = () => {
+    if (!csm.camera) return;
+    camera.updateMatrixWorld();
+    viewBounds.copy(receivers).applyMatrix4(camera.matrixWorldInverse);
+    const far = Math.min(camera.far, csm.maxFar);
+    let start = camera.near;
+    for (let i = 0; i < csm.lights.length; i++) {
+      const end = camera.near + csm.breaks[i] * (far - camera.near);
+      const shadow = csm.lights[i].shadow!;
+      shadow.autoUpdate = -viewBounds.min.z >= start && -viewBounds.max.z <= end;
+      if (i === 0 && shadow.autoUpdate) {
+        // Light travels towards -Z. Find the most negative world Z of
+        // the near frustum (simulation Z has the opposite sign).
+        const m = camera.matrixWorld.elements;
+        const p = camera.projectionMatrix.elements;
+        const slope = m[10] + Math.abs(m[2] / p[0]) + Math.abs(m[6] / p[5]);
+        const z = end * Math.max(0, slope) - camera.position.z;
+        // A 1/3 s step moves a boid at most 4/3 along Z after steering.
+        // Round out to 2 for wings and bias, then allow for PCF filtering.
+        const texel = (shadow.camera.right - shadow.camera.left) / mapSize;
+        compute.params.set("shadowZ", z + 2 + 4 * texel);
+      }
+      start = end;
     }
   };
 
@@ -190,7 +256,15 @@ export const createSim = async (
     const gridDimY = Math.floor((yBound * 2) / visualRange) + 20;
     const gridDimZ = Math.floor((zBound * 2) / visualRange) + 20;
 
-    disposeMaterials();
+    // The padded grid covers the floor and the boids. Allow for a final
+    // step (up to 1.34 units), the bird's wings and rounding to whole cells.
+    receivers.max
+      .set(gridDimX / 4, gridDimY / 2, gridDimZ / 2)
+      .multiplyScalar(visualRange)
+      .addScalar(2);
+    receivers.min.copy(receivers.max).negate();
+
+    disposeMeshes();
     compute.setup(numBoids, gridDimX * gridDimY * gridDimZ, {
       xBound,
       yBound,
@@ -198,18 +272,23 @@ export const createSim = async (
       gridDimX,
       gridDimY,
       gridDimZ,
+      // Draw all casters until the cascades exist.
+      shadowZ: gridDimZ * visualRange,
     });
+
+    triangles.setDrawRange(0, numBoids * 3);
+    birdGeometry.instanceCount = Math.ceil(numBoids / birdsPerInstance);
 
     // Only the shape that's drawn gets its shaders built
     const buffers = compute.boidBuffers.map((boids) =>
-      shareWithRenderer(renderer, boids, 1),
+      shareWithRenderer(renderer, boids),
     );
-    triangleMaterials = buffers.map((boids) =>
-      createBoidMaterial(boids, numBoids, false),
-    );
-    birdMaterials = buffers.map((boids) =>
-      createBoidMaterial(boids, numBoids, true),
-    );
+    const meshes = (birds: boolean) =>
+      buffers.map((boids) =>
+        createMesh(createBoidMaterial(boids, numBoids, birds), birds),
+      );
+    triangleMeshes = meshes(false);
+    birdMeshes = meshes(true);
     showBoids();
   };
 
@@ -233,6 +312,7 @@ export const createSim = async (
       }
     }
     controls.update(deltaTime);
+    updateShadowVisibility();
 
     const encoder = device.createCommandEncoder();
     compute.encode(encoder, deltaTime);
@@ -253,13 +333,17 @@ export const createSim = async (
     },
     dispose: () => {
       abort.abort();
-      disposeMaterials();
+      disposeMeshes();
+      shadowDraw.destroy();
       compute.dispose();
+      // CSM detaches its cloned lights but leaves their render targets alive.
+      for (const light of csm.lights) light.shadow!.dispose();
       csm.dispose();
       sun.shadow.dispose();
       floorGeometry.dispose();
       floorMaterial.dispose();
-      boidGeometry.dispose();
+      triangles.dispose();
+      birdGeometry.dispose();
     },
   };
 };

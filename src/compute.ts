@@ -17,7 +17,8 @@ import {
 export const edgeMargin = 0.5;
 export const visualRange = 0.5;
 const maxSpeed = 2;
-const minDistance = 0.18;
+const minDistanceSq = 0.18 ** 2;
+const invMinDistanceSq = 1 / minDistanceSq;
 const cohesionFactor = 2;
 const alignmentFactor = 5;
 const separationFactor = 1;
@@ -69,14 +70,19 @@ export const createBoidCompute = async <Name extends string>(
   params.set("minSpeed", maxSpeed * 0.75);
   params.set("turnSpeed", maxSpeed * 3);
   params.set("visualRangeSq", visualRange * visualRange);
-  params.set("minDistanceSq", minDistance * minDistance);
-  params.set("invMinDistanceSq", 1 / (minDistance * minDistance));
+  params.set("minDistanceSq", minDistanceSq);
+  params.set("invMinDistanceSq", invMinDistanceSq);
   params.set("cohesionFactor", cohesionFactor);
   params.set("alignmentFactor", alignmentFactor);
   params.set("separationFactor", separationFactor);
   params.set("gridInverseCellSize", 1 / visualRange);
 
-  const include = boidInclude(params.wgsl, kernels);
+  // Only the 2D kernel benefits from constant separation thresholds. Keep
+  // uniform loads in 3D and round both values independently, as Params does.
+  const include = boidInclude(params.wgsl, kernels) + `
+const minDistanceSq: f32 = ${Math.fround(minDistanceSq)};
+const invMinDistanceSq: f32 = ${Math.fround(invMinDistanceSq)};
+`;
   const { label } = kernels;
   const [generateBoidsShader, rearrangeBoidsShader, boidsShader, prefixSum] =
     await Promise.all([
@@ -90,7 +96,7 @@ export const createBoidCompute = async <Name extends string>(
         device,
         `rearrangeBoids${label}`,
         `${rearrangeBoids}\n${include}`,
-        ["params", "grid", "gridOffsets", "sortedIndices"],
+        ["params", "grid", "gridOffsets", "sortedIndices", "boidsIn"],
       ),
       ComputeShader.create(device, `boids${label}`, `${kernels.boids}\n${include}`, [
         "params",
@@ -109,12 +115,12 @@ export const createBoidCompute = async <Name extends string>(
   let boidGroups: readonly [number, number] = [0, 0];
   let updateGroups: readonly [number, number] = [0, 0];
 
-  // The boids kernel reads one boid buffer and writes the next frame's boids to
-  // the other, so there's a bind group for each way round
+  // Both kernels can read the current boids. The update writes to the other
+  // buffer, so each kernel has a bind group for each way round.
   let boidBuffers: GPUBuffer[] = [];
   let gridBuffers: Record<string, GPUBuffer> = {};
   let viewBuffers: Record<string, GPUBuffer> = {};
-  let rearrangeBindGroup: GPUBindGroup | null = null;
+  let rearrangeBindGroups: GPUBindGroup[] = [];
   let boidsBindGroups: GPUBindGroup[] = [];
   let current = 0;
 
@@ -188,8 +194,8 @@ export const createBoidCompute = async <Name extends string>(
         createStorageBuffer(device, numBoids * kernels.boidBytes),
       ];
       gridBuffers = {
-        // Each boid's cell and its rank in that cell
-        grid: createStorageBuffer(device, numBoids * 8),
+        // One word per boid for its cell and rank, see grid.wgsl
+        grid: createStorageBuffer(device, numBoids * 4),
         sortedIndices: createStorageBuffer(device, numBoids * 4),
         // Cell counts, which the prefix sum turns into offsets
         gridOffsetsIn: createStorageBuffer(device, gridTotalCells * 4),
@@ -197,7 +203,9 @@ export const createBoidCompute = async <Name extends string>(
         gridSums: createStorageBuffer(device, blocks * 4),
       };
       prefixSum.setBuffers(sharedBuffers());
-      rearrangeBindGroup = rearrangeBoidsShader.createBindGroup(sharedBuffers());
+      rearrangeBindGroups = boidBuffers.map((boidsIn) =>
+        rearrangeBoidsShader.createBindGroup({ ...sharedBuffers(), boidsIn }),
+      );
       bindBoids();
       current = 0;
 
@@ -224,7 +232,11 @@ export const createBoidCompute = async <Name extends string>(
       const pass = encoder.beginComputePass();
       prefixSum.dispatch(pass, blocks);
       // Sort boid indices by cell
-      rearrangeBoidsShader.dispatch(pass, rearrangeBindGroup!, ...boidGroups);
+      rearrangeBoidsShader.dispatch(
+        pass,
+        rearrangeBindGroups[current],
+        ...boidGroups,
+      );
       // Compute boid behaviours (2D also draws the boids here)
       boidsShader.dispatch(pass, boidsBindGroups[current], ...updateGroups);
       pass.end();
