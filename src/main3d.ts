@@ -141,20 +141,15 @@ export const createSim = async (
 
   const triangles = new BufferGeometry();
   const birdGeometry = new InstancedBufferGeometry();
-  const indexCount = birdsPerInstance * 9;
-  // Each wing starts with the same two points on the spine. Share both for
-  // depth. In the colour pass keep one separate so the wings still get
-  // independent flat normals on Metal. Batch many birds per instance.
+  // Each wing starts with the same two points on the spine, so share both.
+  // Batch many birds per instance.
   const indices = [];
-  for (const root of [4, 7]) {
-    for (let i = 0; i < birdsPerInstance; ++i) {
-      for (const corner of [0, 1, 2, 3, 4, 5, 3, root, 8]) {
-        indices.push(i * 9 + corner);
-      }
+  for (let i = 0; i < birdsPerInstance; ++i) {
+    for (const corner of [0, 1, 2, 3, 4, 5, 3, 4, 8]) {
+      indices.push(i * 9 + corner);
     }
   }
   birdGeometry.setIndex(indices);
-  birdGeometry.setDrawRange(indexCount, indexCount);
 
   // Three caches the shadow material per mesh. Keep the position shader
   // and buffer fixed for each mesh, including when switching shapes.
@@ -164,14 +159,10 @@ export const createSim = async (
     mesh.castShadow = mesh.receiveShadow = true;
     mesh.onBeforeShadow = (_renderer, _object, _camera, camera, geometry, depth) => {
       depth.colorWrite = false;
-      if (!birds) return;
-      geometry.setDrawRange(0, indexCount);
-      if (camera === csm.lights[0].shadow!.camera) geometry.setIndirect(indirect);
+      if (birds && camera === csm.lights[0].shadow!.camera) geometry.setIndirect(indirect);
     };
     mesh.onAfterShadow = () => {
-      if (!birds) return;
-      birdGeometry.setIndirect(null);
-      birdGeometry.setDrawRange(indexCount, indexCount);
+      if (birds) birdGeometry.setIndirect(null);
     };
     scene.add(mesh);
     return mesh;
