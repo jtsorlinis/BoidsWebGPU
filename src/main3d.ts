@@ -9,9 +9,11 @@ import {
   Mesh,
   MeshStandardNodeMaterial,
   type Node,
+  type NodeFrame,
   PCFShadowMap,
   PerspectiveCamera,
   PlaneGeometry,
+  RedFormat,
   SRGBColorSpace,
   Scene,
   Vector3,
@@ -46,6 +48,22 @@ const ambientSky = new Color().setRGB(0.36, 0.45, 0.62, SRGBColorSpace);
 const ambientGround = new Color().setRGB(0.3, 0.28, 0.26, SRGBColorSpace);
 const ambientIntensity = Math.PI;
 const shadowMapSize = 8192;
+
+// Three creates a colour attachment alongside each depth map. Our opaque
+// casters only write depth, so one channel suffices. Set the format after
+// cascade setup and before the renderer allocates the textures.
+class BoidShadows extends CSMShadowNode {
+  override updateBefore(frame: NodeFrame) {
+    const result = super.updateBefore(frame);
+    if (!frame.renderer?.shadowMap.transmitted) {
+      for (const light of this.lights) {
+        const target = light.shadow?.map;
+        if (target) target.texture.format = RedFormat;
+      }
+    }
+    return result;
+  }
+}
 
 export const createSim = async (
   { device, renderer }: GPUContext,
@@ -92,7 +110,7 @@ export const createSim = async (
   sun.shadow.bias = -0.0001;
   sun.shadow.normalBias = 0.01;
   sun.shadow.radius = 2;
-  const csm = new CSMShadowNode(sun, {
+  const csm = new BoidShadows(sun, {
     cascades: 2,
     mode: "custom",
     customSplitsCallback: (_cascades, _near, _far, breaks) => {
