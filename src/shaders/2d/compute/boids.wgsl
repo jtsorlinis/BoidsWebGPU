@@ -9,110 +9,18 @@
 // Cleared to 0 each frame, which the display draws as the background.
 @binding(7) @group(0) var<storage, read_write> raster : array<u32>;
 
+alias BoidVector = vec2<f32>;
+const zRadius = 0;
+
 // Neighbour rows staged once per group, as (pos, vel)
 var<workgroup> tile : array<vec4<f32>, tileSize>;
 
-fn addNeighbour(pos: vec2<f32>, otherPos: vec2<f32>, otherVel: vec2<f32>, center: ptr<function, vec2<f32>>, close: ptr<function, vec2<f32>>, avgVel: ptr<function, vec2<f32>>, neighbours: ptr<function, u32>) {
-  let diff = pos - otherPos;
-  let distSq = dot(diff, diff);
-  if (distSq < params.visualRangeSq && distSq > 0.0) {
-    *center += otherPos;
-    *avgVel += otherVel;
-    *neighbours += 1u;
-    if (distSq < minDistanceSq) {
-      *close += diff * (1.0 / distSq - invMinDistanceSq);
-    }
-  }
+fn storeTile(k: u32, other: Boid) {
+  tile[k] = packBoid(other);
 }
 
-fn mergedBehaviours(boid: ptr<function, Boid>, localID: u32) {
-  var center : vec2<f32> = vec2<f32>();
-  var close : vec2<f32> = vec2<f32>();
-  var avgVel : vec2<f32> = vec2<f32>();
-  var neighbours: u32 = 0u;
-
-  let pos = (*boid).pos;
-  let cell = getGridID(pos);
-  let cells = groupCells(cell, localID);
-
-  // Loop around own cell. The group's boids are sorted by cell, so each row
-  // they search together is one run of sorted indices, whose boids are staged
-  // into the tile when they fit
-  for (var i: i32 = -1; i <= 1; i += 1) {
-    let row = u32(i * i32(params.gridDimX));
-    let start = gridOffsets[cell + row - 2u];
-    let end = gridOffsets[cell + row + 3u];
-    let tileStart = gridOffsets[cells.x + row - 2u];
-    let tileCount = gridOffsets[cells.y + row + 3u] - tileStart;
-    let tiled = tileCount <= tileSize;
-
-    // Wait for readers before reusing the tile. The first row has none.
-    if (i != -1) {
-      workgroupBarrier();
-    }
-    if (tiled) {
-      for (var s = 0u; s < stagePasses; s += 1u) {
-        let k = localID + s * searchBlockSize;
-        if (k < tileCount) {
-          tile[k] = boidsIn[sortedIndices[tileStart + k]];
-        }
-      }
-    }
-    workgroupBarrier();
-
-    if (tiled) {
-      var j = start - tileStart;
-      let tileEnd = end - tileStart;
-      for (; j + 3u < tileEnd; j += 4u) {
-        let o0 = tile[j];
-        let o1 = tile[j + 1u];
-        let o2 = tile[j + 2u];
-        let o3 = tile[j + 3u];
-        addNeighbour(pos, o0.xy, o0.zw, &center, &close, &avgVel, &neighbours);
-        addNeighbour(pos, o1.xy, o1.zw, &center, &close, &avgVel, &neighbours);
-        addNeighbour(pos, o2.xy, o2.zw, &center, &close, &avgVel, &neighbours);
-        addNeighbour(pos, o3.xy, o3.zw, &center, &close, &avgVel, &neighbours);
-      }
-      // Up to 3 are left. Reading all 3 slots and testing the ones past the
-      // end as the boid itself, which is never a neighbour, avoids a branch
-      let last = tileEnd - 1u;
-      let j0 = min(j, last);
-      let j1 = min(j + 1u, last);
-      let j2 = min(j + 2u, last);
-      let o0 = tile[j0];
-      let o1 = tile[j1];
-      let o2 = tile[j2];
-      addNeighbour(pos, select(pos, o0.xy, j < tileEnd), o0.zw, &center, &close, &avgVel, &neighbours);
-      addNeighbour(pos, select(pos, o1.xy, j + 1u < tileEnd), o1.zw, &center, &close, &avgVel, &neighbours);
-      addNeighbour(pos, select(pos, o2.xy, j + 2u < tileEnd), o2.zw, &center, &close, &avgVel, &neighbours);
-    } else {
-      var j = start;
-      for (; j + 3u < end; j += 4u) {
-        let o0 = boidsIn[sortedIndices[j]];
-        let o1 = boidsIn[sortedIndices[j + 1u]];
-        let o2 = boidsIn[sortedIndices[j + 2u]];
-        let o3 = boidsIn[sortedIndices[j + 3u]];
-        addNeighbour(pos, o0.xy, o0.zw, &center, &close, &avgVel, &neighbours);
-        addNeighbour(pos, o1.xy, o1.zw, &center, &close, &avgVel, &neighbours);
-        addNeighbour(pos, o2.xy, o2.zw, &center, &close, &avgVel, &neighbours);
-        addNeighbour(pos, o3.xy, o3.zw, &center, &close, &avgVel, &neighbours);
-      }
-      for (; j < end; j += 1u) {
-        let other = boidsIn[sortedIndices[j]];
-        addNeighbour(pos, other.xy, other.zw, &center, &close, &avgVel, &neighbours);
-      }
-    }
-  }
-
-  if (neighbours > 0u) {
-    let invNeighbours = 1.0 / f32(neighbours);
-    center *= invNeighbours;
-    avgVel *= invNeighbours;
-    (*boid).vel += (center - (*boid).pos) * (params.cohesionFactor * params.dt);
-    (*boid).vel += (avgVel - (*boid).vel) * (params.alignmentFactor * params.dt);
-  }
-
-  (*boid).vel += close * (params.separationFactor * params.dt);
+fn loadTile(k: u32) -> Boid {
+  return unpackBoid(tile[k]);
 }
 
 fn limitSpeed(boid: ptr<function, Boid>) {

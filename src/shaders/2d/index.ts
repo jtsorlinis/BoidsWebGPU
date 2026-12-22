@@ -10,6 +10,7 @@ import {
   vec4,
 } from "three/tsl";
 import type { BoidKernels } from "..";
+import neighbours from "../neighbours.wgsl?raw";
 import include from "./boid.wgsl?raw";
 import boids from "./compute/boids.wgsl?raw";
 import generateBoids from "./compute/generateBoids.wgsl?raw";
@@ -19,7 +20,7 @@ export const kernels2d: BoidKernels = {
   label: "2d",
   include,
   generateBoids,
-  boids: `${boids}\n${raster}`,
+  boids: `${boids}\n${neighbours}\n${raster}`,
   viewBindings: ["raster"],
   boidBytes: 16,
   searchBlockSize: 64,

@@ -77,12 +77,7 @@ export const createBoidCompute = async <Name extends string>(
   params.set("separationFactor", separationFactor);
   params.set("gridInverseCellSize", 1 / visualRange);
 
-  // Only the 2D kernel benefits from constant separation thresholds. Keep
-  // uniform loads in 3D and round both values independently, as Params does.
-  const include = boidInclude(params.wgsl, kernels) + `
-const minDistanceSq: f32 = ${Math.fround(minDistanceSq)};
-const invMinDistanceSq: f32 = ${Math.fround(invMinDistanceSq)};
-`;
+  const include = boidInclude(params.wgsl, kernels);
   const { label } = kernels;
   const [generateBoidsShader, rearrangeBoidsShader, boidsShader, prefixSum] =
     await Promise.all([

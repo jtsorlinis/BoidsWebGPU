@@ -21,6 +21,7 @@ import {
   wgslFn,
 } from "three/tsl";
 import type { BoidKernels } from "..";
+import neighbours from "../neighbours.wgsl?raw";
 import include from "./boid3d.wgsl?raw";
 import boids3d from "./compute/boids3d.wgsl?raw";
 import generateBoids3d from "./compute/generateBoids3d.wgsl?raw";
@@ -31,7 +32,7 @@ export const kernels3d: BoidKernels = {
   label: "3d",
   include,
   generateBoids: generateBoids3d,
-  boids: `${boids3d}\nconst birdsPerInstance = ${birdsPerInstance}u;`,
+  boids: `${boids3d}\n${neighbours}\nconst birdsPerInstance = ${birdsPerInstance}u;`,
   viewBindings: ["shadowDraw"],
   // A PackedBoid
   boidBytes: 24,

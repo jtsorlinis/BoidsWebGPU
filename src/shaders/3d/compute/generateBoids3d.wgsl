@@ -12,7 +12,7 @@ fn main(@builtin(global_invocation_id) GlobalInvocationID : vec3<u32>) {
   }
 
   let base = params.rngSeed + index * 6u;
-  let boid = Boid3d(
+  let boid = Boid(
     vec3<f32>(
       rand_pcg(base, -params.xBound, params.xBound),
       rand_pcg(base + 1u, -params.yBound, params.yBound),
