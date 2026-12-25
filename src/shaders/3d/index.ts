@@ -18,13 +18,19 @@ import {
   uniform,
   vec3,
   vertexIndex,
+  wgsl,
   wgslFn,
 } from "three/tsl";
 import type { BoidKernels } from "..";
 import neighbours from "../neighbours.wgsl?raw";
+import birdShape from "./birdShape.wgsl?raw";
 import include from "./boid3d.wgsl?raw";
 import boids3d from "./compute/boids3d.wgsl?raw";
+import cullBirds3d from "./compute/cullBirds.wgsl?raw";
 import generateBoids3d from "./compute/generateBoids3d.wgsl?raw";
+
+export { default as buildBirdArgs } from "./compute/buildBirdArgs.wgsl?raw";
+export const cullBirds = `${cullBirds3d}\n${birdShape}`;
 
 export const birdsPerInstance = 256;
 
@@ -61,78 +67,23 @@ fn triangleVertex(pos: vec3<f32>, vel: vec3<f32>, corner: u32) -> vec3<f32> {
 }
 `);
 
-const birdVertex = wgslFn(`
+const birdVertex = wgslFn(
+  `
 fn birdVertex(pos: vec3<f32>, vel: vec3<f32>, corner: u32) -> vec3<f32> {
-  const boidScale = 0.1;
-  // How far the wingtips swing above and below where they rest in level flight, as a
-  // share of the wing
-  const wingSwing = 0.7;
-  // How far above level the wingtips rest, so they lift higher than they drop
-  const wingRest = 0.15;
-  // How far above level the wingtips are held in a glide
-  const wingGlide = 0.3;
-  // The slope it glides down, and the climb it flaps hardest on, as the sine of the angle
-  const glideSlope = 0.4;
-  // How much further the wingtips swing on that climb
-  const climbSwing = 0.15;
-  // How far a dive straight down tucks the wingtips back, in body lengths, and in
-  // towards the spine, as a share of the way
-  const tuckBack = 0.3;
-  const tuckIn = 0.55;
-  // Radians of wave per unit flown along it
-  const waveNumber = 16.0;
-  // Three directions at right angles to each other, and none along the bounds
-  const waveAxes = mat3x3<f32>(2.0, 3.0, 6.0, 3.0, -6.0, 2.0, 6.0, 2.0, -3.0) * (1.0 / 7.0);
-
-  // Each corner's (distance back from the beak, distance out to the side, 1 if a wingtip),
-  // in body lengths. The body widens from the beak to a fanned tail, and each wing sweeps
-  // back from the spine to its tip, so lifting the two tips folds the bird along its spine.
-  const shape = array<vec3<f32>, 9>(
-    vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 0.14, 0.0), vec3<f32>(1.0, -0.14, 0.0),
-    vec3<f32>(0.2, 0.0, 0.0), vec3<f32>(0.55, 0.0, 0.0), vec3<f32>(0.62, 0.7, 1.0),
-    vec3<f32>(0.2, 0.0, 0.0), vec3<f32>(0.55, 0.0, 0.0), vec3<f32>(0.62, -0.7, 1.0),
-  );
-  let tip = shape[corner].z;
-
-  // Level across the wings, however steeply the boid climbs
-  let forward = normalize(vel);
-  let level = vec3<f32>(forward.z, 0.0, -forward.x);
-  let side = level * inverseSqrt(max(dot(level, level), 1e-12));
-  let up = cross(forward, side);
-
-  // Diving steeper than it glides, the wingtips tuck back and in
-  let tuck = smoothstep(glideSlope, 1.0, -forward.y) * tip;
-  let back = shape[corner].x + tuck * tuckBack;
-  let out = shape[corner].y * (1.0 - tuck * tuckIn);
-
-  // The wings follow waves that stay where they are, so they beat as the boid flies
-  // through them: faster boids beat faster, and neighbours are out of step. That needs
-  // nothing stored per boid, which there's nowhere to keep as the boids are re-sorted
-  // each frame. Each wave counts by how much of the boid's heading is along it.
-  let heading = waveAxes * forward;
-  let beat = dot(heading * heading, sin(waveAxes * pos * waveNumber));
-
-  // How hard it flaps: not at all down the glide slope, 1 in level flight, and hardest up
-  // a climb that steep
-  let steep = clamp(forward.y / glideSlope, -1.0, 1.0);
-  let effort = 1.0 + steep * select(climbSwing, 1.0, steep < 0.0);
-
-  // A wingtip turns about the spine, so the wing keeps its length as it lifts
-  let rest = mix(wingGlide, wingRest, min(effort, 1.0));
-  let lift = (beat * wingSwing * effort + rest) * tip;
-  let reach = sqrt(1.0 - lift * lift);
-
-  let local = forward * (0.5 - back) + side * (out * reach) + up * (abs(out) * lift);
-  let world = pos + local * boidScale;
+  let world = birdCorner(getBirdPose(pos, vel), corner) * birdScale + pos;
   return vec3<f32>(world.xy, -world.z);
 }
-`);
+`,
+  [wgsl(birdShape)],
+);
 
-// Places each boid's triangle or bird from a boid buffer
+// Places each boid's triangle or bird from a boid buffer, or just the bird
+// triangles listed
 export const createBoidMaterial = (
   boids: StorageBufferAttribute,
   numBoids: number,
   birds: boolean,
+  triangles?: StorageBufferAttribute,
 ) => {
   const boidVertex = birds ? birdVertex : triangleVertex;
   // Each boid is 6 floats, see PackedBoid
@@ -141,8 +92,11 @@ export const createBoidMaterial = (
   let vertex = birds
     ? instanceIndex.mul(birdsPerInstance * 9).add(vertexIndex)
     : vertexIndex;
-  // Collapse any padding in the final instance to the first bird's beak.
-  if (birds && numBoids % birdsPerInstance !== 0) {
+  if (triangles) {
+    const visible = storage(triangles, "uint", numBoids * 3).toReadOnly();
+    vertex = visible.element(vertexIndex.div(3)).mul(3).add(vertexIndex.mod(3));
+  } else if (birds && numBoids % birdsPerInstance !== 0) {
+    // Collapse any padding in the final instance to the first bird's beak.
     // A literal here would compile a new shader for every slider position.
     const vertexCount = uniform(numBoids * vertices, "uint");
     vertex = select(vertex.lessThan(vertexCount), vertex, uint(0));

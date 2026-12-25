@@ -6,6 +6,7 @@ import {
   HemisphereLight,
   IndirectStorageBufferAttribute,
   InstancedBufferGeometry,
+  Matrix4,
   Mesh,
   MeshStandardNodeMaterial,
   type Node,
@@ -29,10 +30,17 @@ import {
 import { CSMShadowNode } from "three/addons/csm/CSMShadowNode.js";
 import { createCamera3D } from "./cameras";
 import { createBoidCompute, edgeMargin, visualRange } from "./compute";
-import { type GPUContext, shareWithRenderer } from "./gpu";
+import {
+  ComputeShader,
+  type GPUContext,
+  createStorageBuffer,
+  shareWithRenderer,
+} from "./gpu";
 import {
   birdsPerInstance,
+  buildBirdArgs,
   createBoidMaterial,
+  cullBirds,
   kernels3d,
   skyNode,
 } from "./shaders/3d";
@@ -47,7 +55,13 @@ const sunIntensity = Math.PI;
 const ambientSky = new Color().setRGB(0.36, 0.45, 0.62, SRGBColorSpace);
 const ambientGround = new Color().setRGB(0.3, 0.28, 0.26, SRGBColorSpace);
 const ambientIntensity = Math.PI;
+// Simulation Z has the opposite sign to the scene's
+const flipZ = new Vector3(1, 1, -1);
 const shadowMapSize = 8192;
+// Small flocks keep the single draw for both passes
+const singleDrawLimit = 1 << 16;
+// Only the shadow cameras see this layer
+const shadowLayer = 1;
 
 // Three creates a colour attachment alongside each depth map. Our opaque
 // casters only write depth, so one channel suffices. Set the format after
@@ -78,6 +92,9 @@ export const createSim = async (
     zBound: "f32",
     gridDimZ: "u32",
     shadowZ: "f32",
+    worldToPixel: "mat4x4<f32>",
+    viewSize: "vec2<f32>",
+    nearPlane: "f32",
   });
 
   // One indexed draw for the near cascade. The GPU fills in the counts and
@@ -89,6 +106,31 @@ export const createSim = async (
   const indirect = new IndirectStorageBufferAttribute(new Uint32Array(5), 1);
   shareWithRenderer(renderer, shadowDraw, indirect);
   compute.setViewBuffers({ shadowDraw });
+
+  const [cullBirdsShader, buildBirdArgsShader] = await Promise.all([
+    ComputeShader.create(device, "cullBirds", `${cullBirds}\n${compute.include}`, [
+      "params",
+      "boids",
+      "triangles",
+      "triangleCount",
+    ]),
+    ComputeShader.create(device, "buildBirdArgs", buildBirdArgs, [
+      "triangleCount",
+      "birdDraw",
+    ]),
+  ]);
+  const triangleCount = createStorageBuffer(device, 4);
+  const birdDraw = device.createBuffer({
+    size: 16,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+  });
+  const birdIndirect = new IndirectStorageBufferAttribute(new Uint32Array(4), 1);
+  shareWithRenderer(renderer, birdDraw, birdIndirect);
+  const birdArgsBindGroup = buildBirdArgsShader.createBindGroup({
+    triangleCount,
+    birdDraw,
+  });
+  let cullBindGroups: GPUBindGroup[] = [];
 
   const scene = new Scene();
   scene.backgroundNode = skyNode;
@@ -110,6 +152,7 @@ export const createSim = async (
   sun.shadow.bias = -0.0001;
   sun.shadow.normalBias = 0.01;
   sun.shadow.radius = 2;
+  sun.shadow.camera.layers.enable(shadowLayer);
   const csm = new BoidShadows(sun, {
     cascades: 2,
     mode: "custom",
@@ -150,6 +193,10 @@ export const createSim = async (
     }
   }
   birdGeometry.setIndex(indices);
+  const visibleBirds = new BufferGeometry();
+  // The GPU fills in the count, but three.js skips a draw with no range
+  visibleBirds.setDrawRange(0, 3);
+  visibleBirds.setIndirect(birdIndirect);
 
   // Three caches the shadow material per mesh. Keep the position shader
   // and buffer fixed for each mesh, including when switching shapes.
@@ -176,6 +223,7 @@ export const createSim = async (
   // One of each for each boid buffer, the boids are drawn from whichever was just written
   let triangleMeshes: ReturnType<typeof createMesh>[] = [];
   let birdMeshes: typeof triangleMeshes = [];
+  let visibleBirdMeshes: typeof triangleMeshes = [];
   // On to begin with, like the card's switch
   let birds = true;
 
@@ -185,10 +233,13 @@ export const createSim = async (
       birdMeshes[i].visible = birds && compute.current === i;
       triangleMeshes[i].visible = !birds && compute.current === i;
     }
+    visibleBirdMeshes.forEach((mesh, i) => {
+      mesh.visible = birdMeshes[i].visible;
+    });
   };
 
   const disposeMeshes = () => {
-    for (const mesh of [...triangleMeshes, ...birdMeshes]) {
+    for (const mesh of [...triangleMeshes, ...birdMeshes, ...visibleBirdMeshes]) {
       scene.remove(mesh);
       mesh.material.dispose();
     }
@@ -298,7 +349,55 @@ export const createSim = async (
       );
     triangleMeshes = meshes(false);
     birdMeshes = meshes(true);
+    visibleBirdMeshes = [];
+    if (numBoids > singleDrawLimit) {
+      for (const mesh of birdMeshes) mesh.layers.set(shadowLayer);
+      visibleBirdMeshes = buffers.map((boids, i) => {
+        const material = createBoidMaterial(boids, numBoids, true, buffers[1 - i]);
+        const mesh = new Mesh(visibleBirds, material);
+        mesh.frustumCulled = false;
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+        return mesh;
+      });
+      cullBindGroups = compute.boidBuffers.map((boids, i) =>
+        cullBirdsShader.createBindGroup({
+          params: compute.params.buffer,
+          boids,
+          // Free until the next step, so the visible triangles go there
+          triangles: compute.boidBuffers[1 - i],
+          triangleCount,
+        }),
+      );
+    }
     showBoids();
+  };
+
+  const worldToPixel = new Matrix4();
+
+  // Most birds are smaller than a pixel: list the triangles that cover a pixel
+  // centre in the view about to be drawn
+  const cullBirdsInView = (encoder: GPUCommandEncoder) => {
+    camera.updateMatrixWorld();
+    worldToPixel
+      .makeScale(viewWidth / 2, viewHeight / 2, 1)
+      .setPosition(viewWidth / 2, viewHeight / 2, 0)
+      .multiply(camera.projectionMatrix)
+      .multiply(camera.matrixWorldInverse)
+      .scale(flipZ);
+    compute.params.set("worldToPixel", worldToPixel.elements);
+    compute.params.set("viewSize", [viewWidth, viewHeight]);
+    compute.params.set("nearPlane", camera.near);
+    compute.params.update();
+
+    const pass = encoder.beginComputePass();
+    cullBirdsShader.dispatch(
+      pass,
+      cullBindGroups[compute.current],
+      ...compute.boidGroups,
+    );
+    buildBirdArgsShader.dispatch(pass, birdArgsBindGroup, 1);
+    pass.end();
   };
 
   setup();
@@ -325,6 +424,9 @@ export const createSim = async (
 
     const encoder = device.createCommandEncoder();
     compute.encode(encoder, deltaTime);
+    if (birds && numBoids > singleDrawLimit) {
+      cullBirdsInView(encoder);
+    }
     device.queue.submit([encoder.finish()]);
 
     showBoids();
@@ -344,6 +446,8 @@ export const createSim = async (
       abort.abort();
       disposeMeshes();
       shadowDraw.destroy();
+      birdDraw.destroy();
+      triangleCount.destroy();
       compute.dispose();
       // CSM detaches its cloned lights but leaves their render targets alive.
       for (const light of csm.lights) light.shadow!.dispose();
@@ -353,6 +457,7 @@ export const createSim = async (
       floorMaterial.dispose();
       triangles.dispose();
       birdGeometry.dispose();
+      visibleBirds.dispose();
     },
   };
 };

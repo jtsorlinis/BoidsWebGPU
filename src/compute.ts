@@ -144,6 +144,11 @@ export const createBoidCompute = async <Name extends string>(
   return {
     params,
     boidLimit,
+    // For kernels that the view runs itself
+    include,
+    get boidGroups() {
+      return boidGroups;
+    },
     get boidBuffers() {
       return boidBuffers;
     },
