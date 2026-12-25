@@ -1,4 +1,4 @@
-import{a as e,c as t,l as n,r,v as i}from"./gpu-bzRrlWU3.js";import{F as a,I as o,N as s,O as c,P as l,S as u,T as d,_ as f,n as p,t as m,v as h,w as g,x as _}from"./neighbours-BRYEiYzU.js";var v={label:`2d`,include:`// Shared by every 2D kernel\r
+import{a as e,c as t,l as n,r,v as i}from"./gpu-B2t7Q68C.js";import{F as a,I as o,N as s,O as c,P as l,S as u,T as d,_ as f,n as p,t as m,v as h,w as g,x as _}from"./neighbours-CmuKAfVx.js";var v={label:`2d`,include:`// Shared by every 2D kernel\r
 \r
 struct Boid {\r
   pos : vec2<f32>,\r

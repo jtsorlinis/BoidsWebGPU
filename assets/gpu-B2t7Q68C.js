@@ -576,4 +576,4 @@ var<${n}> ${e} : ${a};`}},We=new uQ,Ge=new dQ,Ke=new Map([[Int8Array,[`sint8`,`s
 ${r.join(`
 `)}
 };
-`}set(e,t){let{offset:n,type:r}=this.fields.get(e);r===`u32`?this.data.setUint32(n,t,!0):r===`f32`?this.data.setFloat32(n,t,!0):t.forEach((e,t)=>{this.data.setFloat32(n+t*4,e,!0)})}update(){this.device.queue.writeBuffer(this.buffer,0,this.data)}dispose(){this.buffer.destroy()}};export{vt as A,ru as C,Si as D,ft as E,k as O,fi as S,x as T,hu as _,zn as a,fr as b,vC as c,bG as d,ua as f,vl as g,uu as h,In as i,A as k,TP as l,bi as m,Vn as n,Fn as o,xo as p,Rn as r,EO as s,Ln as t,nV as u,pt as v,mc as w,Ss as x,_n as y};
+`}set(e,t){let{offset:n,type:r}=this.fields.get(e);r===`u32`?this.data.setUint32(n,t,!0):r===`f32`?this.data.setFloat32(n,t,!0):t.forEach((e,t)=>{this.data.setFloat32(n+t*4,e,!0)})}update(){this.device.queue.writeBuffer(this.buffer,0,this.data)}dispose(){this.buffer.destroy()}};export{A,ru as C,Si as D,ft as E,ao as O,fi as S,x as T,hu as _,zn as a,fr as b,vC as c,bG as d,ua as f,vl as g,uu as h,In as i,vt as j,k,TP as l,bi as m,Vn as n,Fn as o,xo as p,Rn as r,EO as s,Ln as t,nV as u,pt as v,mc as w,Ss as x,_n as y};
