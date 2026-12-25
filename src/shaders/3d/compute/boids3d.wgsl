@@ -8,20 +8,21 @@
 @binding(7) @group(0) var<storage, read_write> shadowDraw : array<u32>;
 
 alias BoidVector = vec3<f32>;
+const rowCount = 9u;
 const zRadius = 1;
 
-// Neighbour rows staged once per group, as (pos, vel.x) and vel.yz
-var<workgroup> tilePosVelX : array<vec4<f32>, tileSize>;
-var<workgroup> tileVelYZ : array<vec2<f32>, tileSize>;
+// Neighbour rows staged once per group, as (pos, pull.x) and pull.yz
+var<workgroup> tilePosPullX : array<vec4<f32>, tileSize>;
+var<workgroup> tilePullYZ : array<vec2<f32>, tileSize>;
 
-fn storeTile(k: u32, other: Boid) {
-  tilePosVelX[k] = vec4<f32>(other.pos, other.vel.x);
-  tileVelYZ[k] = other.vel.yz;
+fn storeTile(k: u32, other: Neighbour) {
+  tilePosPullX[k] = vec4<f32>(other.pos, other.pull.x);
+  tilePullYZ[k] = other.pull.yz;
 }
 
-fn loadTile(k: u32) -> Boid {
-  let data = tilePosVelX[k];
-  return Boid(data.xyz, vec3<f32>(data.w, tileVelYZ[k]));
+fn loadTile(k: u32) -> Neighbour {
+  let data = tilePosPullX[k];
+  return Neighbour(data.xyz, vec3<f32>(data.w, tilePullYZ[k]));
 }
 
 fn limitSpeed(boid: ptr<function, Boid>) {

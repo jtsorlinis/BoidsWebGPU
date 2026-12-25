@@ -9,19 +9,3 @@ fn packSlot(cell: u32, rank: u32) -> u32 {
   return select(cell | (rank << cellBits), rank | (overflowRank << cellBits),
                 rank >= overflowRank || cell > cellMask);
 }
-
-var<workgroup> groupFirstCell: u32;
-var<workgroup> groupLastCell: u32;
-
-// Boids are sorted by cell. Share the two endpoints that the group already
-// loaded, including the last boid repeated to fill a partial group.
-fn groupCells(cell: u32, localID: u32) -> vec2<u32> {
-  if (localID == 0u) {
-    groupFirstCell = cell;
-  }
-  if (localID == searchBlockSize - 1u) {
-    groupLastCell = cell;
-  }
-  workgroupBarrier();
-  return vec2<u32>(groupFirstCell, groupLastCell);
-}

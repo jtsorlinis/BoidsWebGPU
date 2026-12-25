@@ -10,17 +10,19 @@
 @binding(7) @group(0) var<storage, read_write> raster : array<u32>;
 
 alias BoidVector = vec2<f32>;
+const rowCount = 3u;
 const zRadius = 0;
 
-// Neighbour rows staged once per group, as (pos, vel)
+// Neighbour rows staged once per group, as (pos, pull)
 var<workgroup> tile : array<vec4<f32>, tileSize>;
 
-fn storeTile(k: u32, other: Boid) {
-  tile[k] = packBoid(other);
+fn storeTile(k: u32, other: Neighbour) {
+  tile[k] = vec4<f32>(other.pos, other.pull);
 }
 
-fn loadTile(k: u32) -> Boid {
-  return unpackBoid(tile[k]);
+fn loadTile(k: u32) -> Neighbour {
+  let data = tile[k];
+  return Neighbour(data.xy, data.zw);
 }
 
 fn limitSpeed(boid: ptr<function, Boid>) {
