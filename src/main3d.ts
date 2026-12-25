@@ -17,6 +17,7 @@ import {
   RedFormat,
   SRGBColorSpace,
   Scene,
+  Uint16BufferAttribute,
   Vector3,
 } from "three/webgpu";
 import {
@@ -192,7 +193,8 @@ export const createSim = async (
       indices.push(i * 9 + corner);
     }
   }
-  birdGeometry.setIndex(indices);
+  const sharedIndex = new Uint16BufferAttribute(indices, 1);
+  birdGeometry.setDrawRange(0, indices.length);
   const visibleBirds = new BufferGeometry();
   // The GPU fills in the count, but three.js skips a draw with no range
   visibleBirds.setDrawRange(0, 3);
@@ -338,6 +340,9 @@ export const createSim = async (
 
     triangles.setDrawRange(0, numBoids * 3);
     birdGeometry.instanceCount = Math.ceil(numBoids / birdsPerInstance);
+    // Apple's GPUs mix the wings' shading across shared points. In large flocks
+    // only the shadows use this geometry.
+    birdGeometry.setIndex(numBoids > singleDrawLimit ? sharedIndex : null);
 
     // Only the shape that's drawn gets its shaders built
     const buffers = compute.boidBuffers.map((boids) =>
