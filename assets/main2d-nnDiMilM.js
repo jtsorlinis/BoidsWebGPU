@@ -1,4 +1,4 @@
-import{a as e,c as t,l as n,r,v as i}from"./gpu-D1czWbnM.js";import{F as a,M as o,N as s,O as c,P as l,S as u,T as d,_ as f,n as p,t as m,v as h,w as g,x as _}from"./neighbours-7yfIu-Rn.js";var v={label:`2d`,include:`// Shared by every 2D kernel\r
+import{a as e,c as t,l as n,r,v as i}from"./gpu-bzRrlWU3.js";import{F as a,I as o,N as s,O as c,P as l,S as u,T as d,_ as f,n as p,t as m,v as h,w as g,x as _}from"./neighbours-BRYEiYzU.js";var v={label:`2d`,include:`// Shared by every 2D kernel\r
 \r
 struct Boid {\r
   pos : vec2<f32>,\r
@@ -57,17 +57,19 @@ fn main(@builtin(global_invocation_id) GlobalInvocationID : vec3<u32>) {\r
 @binding(7) @group(0) var<storage, read_write> raster : array<u32>;\r
 \r
 alias BoidVector = vec2<f32>;\r
+const rowCount = 3u;\r
 const zRadius = 0;\r
 \r
-// Neighbour rows staged once per group, as (pos, vel)\r
+// Neighbour rows staged once per group, as (pos, pull)\r
 var<workgroup> tile : array<vec4<f32>, tileSize>;\r
 \r
-fn storeTile(k: u32, other: Boid) {\r
-  tile[k] = packBoid(other);\r
+fn storeTile(k: u32, other: Neighbour) {\r
+  tile[k] = vec4<f32>(other.pos, other.pull);\r
 }\r
 \r
-fn loadTile(k: u32) -> Boid {\r
-  return unpackBoid(tile[k]);\r
+fn loadTile(k: u32) -> Neighbour {\r
+  let data = tile[k];\r
+  return Neighbour(data.xy, data.zw);\r
 }\r
 \r
 fn limitSpeed(boid: ptr<function, Boid>) {\r
@@ -112,7 +114,9 @@ fn main(@builtin(workgroup_id) GroupID : vec3<u32>, @builtin(local_invocation_in
     rasterizeBoid(boid);\r
   }\r
 }\r
-\n${m}\n// Draws boids into the raster, for the 2D boids kernel\r
+
+${m}
+// Draws boids into the raster, for the 2D boids kernel\r
 \r
 const boidScale : f32 = 0.1;\r
 // Covers the triangle's furthest corner from the boid's position, 0.64 away\r
@@ -150,4 +154,4 @@ fn rasterizeBoid(boid: Boid) {\r
     }\r
   }\r
 }\r
-`,viewBindings:[`raster`],boidBytes:16,searchBlockSize:64,tileSize:192,boidLimitPerGroup:1024},y=(e,n,r,i)=>{let a=_(e,`uint`,n*r).toReadOnly(),o=new t;return o.fragmentNode=p(()=>{let e=d(f),t=u(r-1).sub(e.y),o=a.element(t.mul(n).add(e.x));return h(o.equal(u(0)),c(...i,1),g(o))})(),o},b=[.19215687,.3019608,.4745098],x=async({device:t,renderer:c},u,d)=>{c.outputColorSpace=i;let f=await o(t,v,{renderWidth:`u32`,renderHeight:`u32`,viewportHalfSize:`vec2<f32>`,cameraPos:`vec2<f32>`}),{params:p}=f,m=new AbortController,h=a(u,m.signal),g=d,_=0,x=null,S=null,C=null,w=0,T=0,E=()=>{let i=Math.max(1,u.width),a=Math.max(1,u.height);(i!==w||a!==T)&&(S?.destroy(),C?.dispose(),S=r(t,i*a*4),w=i,T=a,C=y(e(c,S),i,a,b),x?x.material=C:x=new n(C),f.setViewBuffers({raster:S}))},D=()=>{h.resetView(Math.max(2,Math.sqrt(g)/10+s));let e=w/T,t=h.orthoSize*e-s,n=h.orthoSize-s,r=(Math.floor(t*2/l)+30)*2,i=Math.floor(n*2/l)+30;f.setup(g,r*i,{xBound:t,yBound:n,gridDimX:r,gridDimY:i})};return E(),D(),{boidLimit:f.boidLimit,frame:e=>{_>0&&(g=_,_=0,D()),E(),h.update(e);let n=w/T;p.set(`renderWidth`,w),p.set(`renderHeight`,T),p.set(`viewportHalfSize`,[h.orthoSize*n,h.orthoSize]),p.set(`cameraPos`,[h.x,h.y]);let r=t.createCommandEncoder();r.clearBuffer(S),f.encode(r,e),t.queue.submit([r.finish()]),x.render(c)},setNumBoids:e=>{_=Math.min(e,f.boidLimit)},dispose:()=>{m.abort(),f.dispose(),S?.destroy(),C?.dispose()}}};export{x as createSim};
+`,viewBindings:[`raster`],boidBytes:16,searchBlockSize:64,tileSize:192,boidLimitPerGroup:1024},y=(e,n,r,i)=>{let a=_(e,`uint`,n*r).toReadOnly(),o=new t;return o.fragmentNode=p(()=>{let e=d(f),t=u(r-1).sub(e.y),o=a.element(t.mul(n).add(e.x));return h(o.equal(u(0)),c(...i,1),g(o))})(),o},b=[.19215687,.3019608,.4745098],x=async({device:t,renderer:c},u,d)=>{c.outputColorSpace=i;let f=await s(t,v,{renderWidth:`u32`,renderHeight:`u32`,viewportHalfSize:`vec2<f32>`,cameraPos:`vec2<f32>`}),{params:p}=f,m=new AbortController,h=o(u,m.signal),g=d,_=0,x=null,S=null,C=null,w=0,T=0,E=()=>{let i=Math.max(1,u.width),a=Math.max(1,u.height);(i!==w||a!==T)&&(S?.destroy(),C?.dispose(),S=r(t,i*a*4),w=i,T=a,C=y(e(c,S),i,a,b),x?x.material=C:x=new n(C),f.setViewBuffers({raster:S}))},D=()=>{h.resetView(Math.max(2,Math.sqrt(g)/10+l));let e=w/T,t=h.orthoSize*e-l,n=h.orthoSize-l,r=(Math.floor(t*2/a)+30)*2,i=Math.floor(n*2/a)+30;f.setup(g,r*i,{xBound:t,yBound:n,gridDimX:r,gridDimY:i})};return E(),D(),{boidLimit:f.boidLimit,frame:e=>{_>0&&(g=_,_=0,D()),E(),h.update(e);let n=w/T;p.set(`renderWidth`,w),p.set(`renderHeight`,T),p.set(`viewportHalfSize`,[h.orthoSize*n,h.orthoSize]),p.set(`cameraPos`,[h.x,h.y]);let r=t.createCommandEncoder();r.clearBuffer(S),f.encode(r,e),t.queue.submit([r.finish()]),x.render(c)},setNumBoids:e=>{_=Math.min(e,f.boidLimit)},dispose:()=>{m.abort(),f.dispose(),S?.destroy(),C?.dispose()}}};export{x as createSim};
