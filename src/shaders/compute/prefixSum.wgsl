@@ -5,9 +5,7 @@
 
 // Scans each block of cells, starting from the block's offset from scanSums
 @compute @workgroup_size(blockSize)
-fn main(@builtin(local_invocation_index) localID : u32, @builtin(workgroup_id) GroupID : vec3<u32>) {
-  let groupID = GroupID.x;
-
+fn main(@builtin(local_invocation_index) localID : u32, @builtin(workgroup_id) groupID : vec3<u32>) {
   var counts = vec4<u32>();
   for (var row = 0u; row < 4u; row += 1u) {
     let cell = getCell(groupID, localID, row);
@@ -17,7 +15,7 @@ fn main(@builtin(local_invocation_index) localID : u32, @builtin(workgroup_id) G
   }
 
   var total = 0u;
-  let offsets = groupScan(counts, localID, &total) + gridSums[groupID];
+  let offsets = groupScan(counts, localID, &total) + gridSums[getBlock(groupID)];
   for (var row = 0u; row < 4u; row += 1u) {
     let cell = getCell(groupID, localID, row);
     if (cell < params.gridTotalCells) {

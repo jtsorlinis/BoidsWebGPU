@@ -1,6 +1,11 @@
 import { LinearSRGBColorSpace, NodeMaterial, QuadMesh } from "three/webgpu";
 import { createCamera2D } from "./cameras";
-import { createBoidCompute, edgeMargin, visualRange } from "./compute";
+import {
+  createBoidCompute,
+  edgeMargin,
+  getGridEdge,
+  visualRange,
+} from "./compute";
 import { type GPUContext, createStorageBuffer, shareWithRenderer } from "./gpu";
 import { createRasterMaterial, kernels2d } from "./shaders/2d";
 
@@ -19,6 +24,7 @@ export const createSim = async (
     renderHeight: "u32",
     viewportHalfSize: "vec2<f32>",
     cameraPos: "vec2<f32>",
+    gridEdge: "vec2<f32>",
   });
   const { params } = compute;
 
@@ -76,6 +82,7 @@ export const createSim = async (
       yBound,
       gridDimX,
       gridDimY,
+      gridEdge: getGridEdge(gridDimX, gridDimY),
     });
   };
 

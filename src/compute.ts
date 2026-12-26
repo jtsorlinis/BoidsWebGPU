@@ -23,6 +23,12 @@ const cohesionFactor = 2;
 const alignmentFactor = 5;
 const separationFactor = 1;
 
+// Boids can't move further out, so that the search never leaves the grid
+export const getGridEdge = (gridDimX: number, ...gridDims: number[]) =>
+  [gridDimX / 2, ...gridDims].map(
+    (cells) => (Math.floor(cells / 2) - 2) * visualRange,
+  );
+
 // Each view adds params of its own
 const sharedParams = {
   numBoids: "u32",
@@ -46,6 +52,7 @@ const sharedParams = {
   updateGroupsX: "u32",
   rngSeed: "u32",
   blocks: "u32",
+  blockGroupsX: "u32",
 } satisfies Record<string, ParamType>;
 
 // The simulation both views run: each frame the boids are sorted by grid cell,
@@ -106,7 +113,7 @@ export const createBoidCompute = async <Name extends string>(
       PrefixSum.create(device, include),
     ]);
 
-  let blocks = 0;
+  let blockGroups: readonly [number, number] = [0, 0];
   let boidGroups: readonly [number, number] = [0, 0];
   let updateGroups: readonly [number, number] = [0, 0];
 
@@ -167,10 +174,11 @@ export const createBoidCompute = async <Name extends string>(
     setup: <Grid extends keyof typeof sharedParams | Name>(
       numBoids: number,
       gridTotalCells: number,
-      gridParams: Record<Grid, number>,
+      gridParams: Record<Grid, number | readonly number[]>,
     ) => {
       destroyBuffers();
-      blocks = Math.ceil(gridTotalCells / blockCells);
+      blockGroups = getDispatchSize(gridTotalCells, blockCells, maxBlocks);
+      const blocks = blockGroups[0] * blockGroups[1];
       boidGroups = getDispatchSize(numBoids, boidBlockSize, maxBlocks);
       updateGroups = getDispatchSize(
         numBoids,
@@ -187,6 +195,7 @@ export const createBoidCompute = async <Name extends string>(
       params.set("updateGroupsX", updateGroups[0]);
       params.set("rngSeed", Math.floor(Math.random() * 10000000));
       params.set("blocks", blocks);
+      params.set("blockGroupsX", blockGroups[0]);
       params.update();
 
       boidBuffers = [
@@ -230,7 +239,7 @@ export const createBoidCompute = async <Name extends string>(
       params.update();
 
       const pass = encoder.beginComputePass();
-      prefixSum.dispatch(pass, blocks);
+      prefixSum.dispatch(pass, blockGroups);
       // Sort boid indices by cell
       rearrangeBoidsShader.dispatch(
         pass,

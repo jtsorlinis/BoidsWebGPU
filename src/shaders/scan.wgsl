@@ -1,7 +1,11 @@
 // Shared by the prefix sum kernels, which also get the boid include for Params and blockSize
 
-fn getCell(groupID: u32, localID: u32, row: u32) -> u32 {
-  return groupID * blockCells + row * blockSize + localID;
+fn getBlock(groupID: vec3<u32>) -> u32 {
+  return groupID.y * params.blockGroupsX + groupID.x;
+}
+
+fn getCell(groupID: vec3<u32>, localID: u32, row: u32) -> u32 {
+  return getBlock(groupID) * blockCells + row * blockSize + localID;
 }
 
 var<workgroup> scanTemp : array<array<vec4<u32>, blockSize>, 2>;

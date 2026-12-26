@@ -30,7 +30,12 @@ import {
 } from "three/tsl";
 import { CSMShadowNode } from "three/addons/csm/CSMShadowNode.js";
 import { createCamera3D } from "./cameras";
-import { createBoidCompute, edgeMargin, visualRange } from "./compute";
+import {
+  createBoidCompute,
+  edgeMargin,
+  getGridEdge,
+  visualRange,
+} from "./compute";
 import {
   ComputeShader,
   type GPUContext,
@@ -96,6 +101,7 @@ export const createSim = async (
     worldToPixel: "mat4x4<f32>",
     viewSize: "vec2<f32>",
     nearPlane: "f32",
+    gridEdge: "vec3<f32>",
   });
 
   // One indexed draw for the near cascade. The GPU fills in the counts and
@@ -318,12 +324,9 @@ export const createSim = async (
     const gridDimY = Math.floor((yBound * 2) / visualRange) + 20;
     const gridDimZ = Math.floor((zBound * 2) / visualRange) + 20;
 
-    // The padded grid covers the floor and the boids. Allow for a final
-    // step (up to 1.34 units), the bird's wings and rounding to whole cells.
-    receivers.max
-      .set(gridDimX / 4, gridDimY / 2, gridDimZ / 2)
-      .multiplyScalar(visualRange)
-      .addScalar(2);
+    // Covers the floor and the boids, which are less than 0.1 from their centre to a wingtip
+    const gridEdge = getGridEdge(gridDimX, gridDimY, gridDimZ);
+    receivers.max.fromArray(gridEdge).addScalar(0.1);
     receivers.min.copy(receivers.max).negate();
 
     disposeMeshes();
@@ -334,6 +337,7 @@ export const createSim = async (
       gridDimX,
       gridDimY,
       gridDimZ,
+      gridEdge,
       // Draw all casters until the cascades exist.
       shadowZ: gridDimZ * visualRange,
     });

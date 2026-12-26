@@ -5,9 +5,7 @@
 var<workgroup> sumTemp : array<u32, blockSize>;
 
 @compute @workgroup_size(blockSize)
-fn main(@builtin(local_invocation_index) localID : u32, @builtin(workgroup_id) GroupID : vec3<u32>) {
-  let groupID = GroupID.x;
-
+fn main(@builtin(local_invocation_index) localID : u32, @builtin(workgroup_id) groupID : vec3<u32>) {
   var sum = 0u;
   for (var row = 0u; row < 4u; row += 1u) {
     let cell = getCell(groupID, localID, row);
@@ -26,6 +24,6 @@ fn main(@builtin(local_invocation_index) localID : u32, @builtin(workgroup_id) G
   }
 
   if (localID == 0u) {
-    gridSums[groupID] = sumTemp[0];
+    gridSums[getBlock(groupID)] = sumTemp[0];
   }
 }

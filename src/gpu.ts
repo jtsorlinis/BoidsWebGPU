@@ -106,12 +106,13 @@ export const shareWithRenderer = (
   return attribute;
 };
 
-export type ParamType = "u32" | "f32" | "vec2<f32>" | "mat4x4<f32>";
+export type ParamType = "u32" | "f32" | "vec2<f32>" | "vec3<f32>" | "mat4x4<f32>";
 
 const paramSizes: Record<ParamType, number> = {
   u32: 4,
   f32: 4,
   "vec2<f32>": 8,
+  "vec3<f32>": 12,
   "mat4x4<f32>": 64,
 };
 
@@ -131,9 +132,9 @@ export class Params<Name extends string> {
     let offset = 0;
     const members: string[] = [];
     for (const [name, type] of Object.entries(layout) as [Name, ParamType][]) {
-      // Each member is aligned to its own size, and a matrix to its columns
+      // Each member is aligned to its own size, but a vec3 and a matrix to a vec4
       const size = paramSizes[type];
-      const align = Math.min(size, 16);
+      const align = size > 8 ? 16 : size;
       offset = Math.ceil(offset / align) * align;
       this.fields.set(name, { offset, type });
       members.push(`  ${name}: ${type},`);

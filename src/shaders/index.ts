@@ -115,10 +115,10 @@ export class PrefixSum {
     );
   }
 
-  dispatch(pass: GPUComputePassEncoder, blocks: number) {
+  dispatch(pass: GPUComputePassEncoder, groups: readonly [number, number]) {
     const [sumBlocksShader, scanSumsShader, prefixSumShader] = this.shaders;
-    sumBlocksShader.dispatch(pass, this.bindGroups[0], blocks);
+    sumBlocksShader.dispatch(pass, this.bindGroups[0], ...groups);
     scanSumsShader.dispatch(pass, this.bindGroups[1], 1);
-    prefixSumShader.dispatch(pass, this.bindGroups[2], blocks);
+    prefixSumShader.dispatch(pass, this.bindGroups[2], ...groups);
   }
 }

@@ -53,7 +53,7 @@ fn main(@builtin(workgroup_id) GroupID : vec3<u32>, @builtin(local_invocation_in
   limitSpeed(&boid);
   keepInBounds(&boid);
 
-  boid.pos += boid.vel * params.dt;
+  boid.pos = clamp(boid.pos + boid.vel * params.dt, -params.gridEdge, params.gridEdge);
 
   // Written in cell order, so next frame's neighbour reads stay close together
   if (index < params.numBoids) {
