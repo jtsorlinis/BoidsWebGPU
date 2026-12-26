@@ -1,10 +1,11 @@
 @binding(0) @group(0) var<uniform> params : Params;
 @binding(1) @group(0) var<storage, read> boidsIn : array<PackedBoid>;
 @binding(2) @group(0) var<storage, read_write> boidsOut : array<PackedBoid>;
-@binding(3) @group(0) var<storage, read> sortedIndices : array<u32>;
-@binding(4) @group(0) var<storage, read> gridOffsets : array<u32>;
-@binding(5) @group(0) var<storage, read_write> gridOffsetsIn : array<atomic<u32>>;
-@binding(6) @group(0) var<storage, read_write> grid : array<u32>;
+@binding(3) @group(0) var<storage, read> cells : array<u32>;
+@binding(4) @group(0) var<storage, read_write> nextCells : array<u32>;
+@binding(5) @group(0) var<storage, read> gridOffsets : array<u32>;
+@binding(6) @group(0) var<storage, read_write> nextOffsets : array<atomic<u32>>;
+@binding(7) @group(0) var<storage, read_write> gridOffsetsIn : array<atomic<u32>>;
 
 alias BoidVector = vec3<f32>;
 const rowCount = 9u;
@@ -36,6 +37,10 @@ fn keepInBounds(boid: ptr<function, Boid>) {
   (*boid).vel -= sign((*boid).pos) * outside * (params.turnSpeed * params.dt);
 }
 
+fn moved(boid: Boid, dt: f32) -> BoidVector {
+  return clamp(boid.pos + boid.vel * dt, -params.gridEdge, params.gridEdge);
+}
+
 @compute @workgroup_size(searchBlockSize)
 fn main(@builtin(workgroup_id) GroupID : vec3<u32>, @builtin(local_invocation_index) localID : u32) {
   let first = (GroupID.y * params.updateGroupsX + GroupID.x) * searchBlockSize;
@@ -46,20 +51,23 @@ fn main(@builtin(workgroup_id) GroupID : vec3<u32>, @builtin(local_invocation_in
   // Threads past the last boid still take part in the staging, as copies of the last boid
   let last = min(first + searchBlockSize, params.numBoids) - 1u;
   let index = first + localID;
-  var boid = unpackBoid(boidsIn[sortedIndices[min(index, last)]]);
+  let boid = unpackBoid(boidsIn[min(index, last)]);
+  var next = boid;
 
-  mergedBehaviours(&boid, localID);
-  limitSpeed(&boid);
-  keepInBounds(&boid);
+  mergedBehaviours(&next, localID);
+  limitSpeed(&next);
+  keepInBounds(&next);
 
-  boid.pos = clamp(boid.pos + boid.vel * params.dt, -params.gridEdge, params.gridEdge);
-
-  // Written in cell order, so next frame's neighbour reads stay close together
   if (index < params.numBoids) {
-    boidsOut[index] = packBoid(boid);
-
-    // Bin the boid into next frame's grid, saving a separate update grid pass
-    let cell = getGridID(boid.pos);
-    grid[index] = packSlot(cell, atomicAdd(&gridOffsetsIn[cell], 1u));
+    let cell = cells[index];
+    next.pos = moved(next, params.dt);
+    if (getGridID(next.pos) != cell) {
+      next.pos = moved(boid, params.dt);
+    }
+    let place = atomicSub(&nextOffsets[cell], 1u) - 1u;
+    boidsOut[place] = packBoid(next);
+    let nextCell = getGridID(moved(next, params.nextDt));
+    nextCells[place] = nextCell;
+    atomicAdd(&gridOffsetsIn[nextCell], 1u);
   }
 }

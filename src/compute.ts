@@ -11,7 +11,6 @@ import {
   boidBlockSize,
   boidInclude,
   getDispatchSize,
-  rearrangeBoids,
 } from "./shaders";
 
 export const edgeMargin = 0.5;
@@ -44,6 +43,7 @@ const sharedParams = {
   alignmentFactor: "f32",
   separationFactor: "f32",
   dt: "f32",
+  nextDt: "f32",
   gridDimX: "u32",
   gridDimY: "u32",
   gridInverseCellSize: "f32",
@@ -55,8 +55,8 @@ const sharedParams = {
   blockGroupsX: "u32",
 } satisfies Record<string, ParamType>;
 
-// The simulation both views run: each frame the boids are sorted by grid cell,
-// then each one steers by the boids in its neighbouring cells
+// The simulation both views run: each frame every boid steers by the boids in its
+// neighbouring cells, then moves straight to its place in the next frame's grid order
 export const createBoidCompute = async <Name extends string>(
   device: GPUDevice,
   kernels: BoidKernels,
@@ -86,66 +86,72 @@ export const createBoidCompute = async <Name extends string>(
 
   const include = boidInclude(params.wgsl, kernels);
   const { label } = kernels;
-  const [generateBoidsShader, rearrangeBoidsShader, boidsShader, prefixSum] =
-    await Promise.all([
-      ComputeShader.create(
-        device,
-        `generateBoids${label}`,
-        `${kernels.generateBoids}\n${include}`,
-        ["params", "boids", "gridOffsetsIn", "grid"],
-      ),
-      ComputeShader.create(
-        device,
-        `rearrangeBoids${label}`,
-        `${rearrangeBoids}\n${include}`,
-        ["params", "grid", "gridOffsets", "sortedIndices", "boidsIn"],
-      ),
-      ComputeShader.create(device, `boids${label}`, `${kernels.boids}\n${include}`, [
-        "params",
-        "boidsIn",
-        "boidsOut",
-        "sortedIndices",
-        "gridOffsets",
-        "gridOffsetsIn",
-        "grid",
-        ...kernels.viewBindings,
-      ]),
-      PrefixSum.create(device, include),
-    ]);
+  const [generateBoidsShader, boidsShader, prefixSum] = await Promise.all([
+    ComputeShader.create(
+      device,
+      `generateBoids${label}`,
+      `${kernels.generateBoids}\n${include}`,
+      ["params", "boidsIn", "cells", "gridOffsetsIn"],
+    ),
+    ComputeShader.create(device, `boids${label}`, `${kernels.boids}\n${include}`, [
+      "params",
+      "boidsIn",
+      "boidsOut",
+      "cells",
+      "nextCells",
+      "gridOffsets",
+      "nextOffsets",
+      "gridOffsetsIn",
+      ...kernels.viewBindings,
+    ]),
+    PrefixSum.create(device, include),
+  ]);
 
   let blockGroups: readonly [number, number] = [0, 0];
   let boidGroups: readonly [number, number] = [0, 0];
   let updateGroups: readonly [number, number] = [0, 0];
 
-  // Both kernels can read the current boids. The update writes to the other
-  // buffer, so each kernel has a bind group for each way round.
+  // The boids in grid order, the cell each one was counted in for its next step, and
+  // where each cell starts. A step reads one buffer of each pair and writes the other,
+  // so the kernels have a bind group for each way round.
   let boidBuffers: GPUBuffer[] = [];
+  let cellBuffers: GPUBuffer[] = [];
+  let offsetBuffers: GPUBuffer[] = [];
   let gridBuffers: Record<string, GPUBuffer> = {};
   let viewBuffers: Record<string, GPUBuffer> = {};
-  let rearrangeBindGroups: GPUBindGroup[] = [];
   let boidsBindGroups: GPUBindGroup[] = [];
   let current = 0;
+  let stepTime = 0;
 
-  // Every buffer but the boids, by binding name
-  const sharedBuffers = () => ({
-    params: params.buffer,
-    ...gridBuffers,
-    ...viewBuffers,
-  });
+  // By binding name, for a step from each boid buffer
+  const stepBuffers = () =>
+    boidBuffers.map((boidsIn, i) => ({
+      params: params.buffer,
+      boidsIn,
+      boidsOut: boidBuffers[1 - i],
+      cells: cellBuffers[i],
+      nextCells: cellBuffers[1 - i],
+      gridOffsets: offsetBuffers[i],
+      nextOffsets: offsetBuffers[1 - i],
+      ...gridBuffers,
+      ...viewBuffers,
+    }));
 
   const bindBoids = () => {
-    boidsBindGroups = boidBuffers.map((boidsIn, i) =>
-      boidsShader.createBindGroup({
-        ...sharedBuffers(),
-        boidsIn,
-        boidsOut: boidBuffers[1 - i],
-      }),
+    boidsBindGroups = stepBuffers().map((buffers) =>
+      boidsShader.createBindGroup(buffers),
     );
   };
 
   const destroyBuffers = () => {
-    for (const buffer of boidBuffers) buffer.destroy();
-    for (const buffer of Object.values(gridBuffers)) buffer.destroy();
+    for (const buffer of [
+      ...boidBuffers,
+      ...cellBuffers,
+      ...offsetBuffers,
+      ...Object.values(gridBuffers),
+    ]) {
+      buffer.destroy();
+    }
   };
 
   return {
@@ -198,35 +204,29 @@ export const createBoidCompute = async <Name extends string>(
       params.set("blockGroupsX", blockGroups[0]);
       params.update();
 
-      boidBuffers = [
-        createStorageBuffer(device, numBoids * kernels.boidBytes),
-        createStorageBuffer(device, numBoids * kernels.boidBytes),
-      ];
+      const createPair = (size: number) =>
+        [0, 1].map(() => createStorageBuffer(device, size));
+      boidBuffers = createPair(numBoids * kernels.boidBytes);
+      cellBuffers = createPair(numBoids * 4);
+      offsetBuffers = createPair(gridTotalCells * 4);
       gridBuffers = {
-        // One word per boid for its cell and rank, see grid.wgsl
-        grid: createStorageBuffer(device, numBoids * 4),
-        sortedIndices: createStorageBuffer(device, numBoids * 4),
         // Cell counts, which the prefix sum turns into offsets
         gridOffsetsIn: createStorageBuffer(device, gridTotalCells * 4),
-        gridOffsets: createStorageBuffer(device, gridTotalCells * 4),
         gridSums: createStorageBuffer(device, blocks * 4),
       };
-      prefixSum.setBuffers(sharedBuffers());
-      rearrangeBindGroups = boidBuffers.map((boidsIn) =>
-        rearrangeBoidsShader.createBindGroup({ ...sharedBuffers(), boidsIn }),
-      );
+      const buffers = stepBuffers();
+      prefixSum.setBuffers(buffers);
       bindBoids();
       current = 0;
+      // The first step only puts the boids in grid order: with no offsets yet, it
+      // finds no neighbours either
+      stepTime = 0;
 
-      // Generate boids on GPU, also bins them into the (zero initialised) grid
       const encoder = device.createCommandEncoder();
       const pass = encoder.beginComputePass();
       generateBoidsShader.dispatch(
         pass,
-        generateBoidsShader.createBindGroup({
-          ...sharedBuffers(),
-          boids: boidBuffers[0],
-        }),
+        generateBoidsShader.createBindGroup(buffers[0]),
         ...boidGroups,
       );
       pass.end();
@@ -235,17 +235,14 @@ export const createBoidCompute = async <Name extends string>(
 
     // Runs a frame of the simulation, after the view has set its params for it
     encode: (encoder: GPUCommandEncoder, deltaTime: number) => {
-      params.set("dt", deltaTime);
+      // The boids were counted for a step this long, so the frame's time is for the next
+      params.set("dt", stepTime);
+      params.set("nextDt", deltaTime);
       params.update();
+      stepTime = deltaTime;
 
       const pass = encoder.beginComputePass();
-      prefixSum.dispatch(pass, blockGroups);
-      // Sort boid indices by cell
-      rearrangeBoidsShader.dispatch(
-        pass,
-        rearrangeBindGroups[current],
-        ...boidGroups,
-      );
+      prefixSum.dispatch(pass, current, blockGroups);
       // Compute boid behaviours (2D also draws the boids here)
       boidsShader.dispatch(pass, boidsBindGroups[current], ...updateGroups);
       pass.end();

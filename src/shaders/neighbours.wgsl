@@ -1,4 +1,4 @@
-// The index buffer is sorted by cell. Each group visits the same row offsets,
+// The boids are sorted by cell. Each group visits the same row offsets,
 // so threads with overlapping search ranges can share one tile.
 // Each view defines its BoidVector, rowCount, zRadius, storeTile and loadTile.
 const farAway = 1e18;
@@ -91,7 +91,7 @@ fn mergedBehaviours(boid: ptr<function, Boid>, localID: u32) {
     for (var s = 0u; s < stagePasses; s += 1u) {
       let k = localID + s * searchBlockSize;
       if (k < tileCount) {
-        storeTile(k, loadNeighbour(sortedIndices[tileStart + k]));
+        storeTile(k, loadNeighbour(tileStart + k));
       }
     }
     if (localID < 3u) {
@@ -131,7 +131,7 @@ fn mergedBehaviours(boid: ptr<function, Boid>, localID: u32) {
     let end = gridOffsets[cell + offset + 3u];
     var j = max(gridOffsets[cell + offset - 2u], gridOffsets[firstCell + offset - 2u] + tileSize);
     for (; j < end; j += 1u) {
-      addNeighbour(pos, loadNeighbour(sortedIndices[j]), &pull, &close, &neighbours);
+      addNeighbour(pos, loadNeighbour(j), &pull, &close, &neighbours);
     }
   }
 

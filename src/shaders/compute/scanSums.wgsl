@@ -15,7 +15,7 @@ fn main(@builtin(local_invocation_index) localID : u32) {
     }
 
     var total = 0u;
-    let offsets = groupScan(sums, localID, &total) + carry;
+    let offsets = groupScan(sums, localID, &total) - sums + carry;
     for (var row = 0u; row < 4u; row += 1u) {
       let i = first + row * blockSize + localID;
       if (i < params.blocks) {

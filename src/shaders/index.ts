@@ -1,12 +1,8 @@
 import { ComputeShader } from "../gpu";
-import gridInclude from "./grid.wgsl?raw";
 import scanInclude from "./scan.wgsl?raw";
 import sumBlocks from "./compute/sumBlocks.wgsl?raw";
 import scanSums from "./compute/scanSums.wgsl?raw";
 import prefixSum from "./compute/prefixSum.wgsl?raw";
-
-// Sorts boid indices by cell, the same kernel for 2D and 3D
-export { default as rearrangeBoids } from "./compute/rearrangeBoids.wgsl?raw";
 
 // Per-boid kernels
 export const boidBlockSize = 256;
@@ -74,14 +70,13 @@ fn rand_pcg(input: u32, min: f32, max: f32) -> f32 {
 }
 
 ${kernels.include}
-${gridInclude}
 `;
 
 // Generates the grid offsets (prefix sum) from the cell counts, for 2D and 3D alike:
 // sums each block of cells, scans the sums, then scans each block starting from its sum
 export class PrefixSum {
   private readonly shaders: readonly [ComputeShader, ComputeShader, ComputeShader];
-  private bindGroups: GPUBindGroup[] = [];
+  private bindGroups: GPUBindGroup[][] = [];
 
   private constructor(
     shaders: readonly [ComputeShader, ComputeShader, ComputeShader],
@@ -104,23 +99,29 @@ export class PrefixSum {
       ComputeShader.create(device, "prefixSum", `${prefixSum}\n${shared}`, [
         "params",
         "gridOffsetsIn",
-        "gridOffsets",
+        "nextOffsets",
         "gridSums",
       ]),
     ]);
     return new PrefixSum(shaders);
   }
 
-  setBuffers(buffers: Record<string, GPUBuffer>) {
-    this.bindGroups = this.shaders.map((shader) =>
-      shader.createBindGroup(buffers),
+  // Takes the buffers for a step from each boid buffer
+  setBuffers(steps: Record<string, GPUBuffer>[]) {
+    this.bindGroups = steps.map((buffers) =>
+      this.shaders.map((shader) => shader.createBindGroup(buffers)),
     );
   }
 
-  dispatch(pass: GPUComputePassEncoder, groups: readonly [number, number]) {
+  dispatch(
+    pass: GPUComputePassEncoder,
+    step: number,
+    groups: readonly [number, number],
+  ) {
     const [sumBlocksShader, scanSumsShader, prefixSumShader] = this.shaders;
-    sumBlocksShader.dispatch(pass, this.bindGroups[0], ...groups);
-    scanSumsShader.dispatch(pass, this.bindGroups[1], 1);
-    prefixSumShader.dispatch(pass, this.bindGroups[2], ...groups);
+    const bindGroups = this.bindGroups[step];
+    sumBlocksShader.dispatch(pass, bindGroups[0], ...groups);
+    scanSumsShader.dispatch(pass, bindGroups[1], 1);
+    prefixSumShader.dispatch(pass, bindGroups[2], ...groups);
   }
 }

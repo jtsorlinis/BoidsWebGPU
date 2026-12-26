@@ -10,7 +10,7 @@ fn getCell(groupID: vec3<u32>, localID: u32, row: u32) -> u32 {
 
 var<workgroup> scanTemp : array<array<vec4<u32>, blockSize>, 2>;
 
-// Exclusive scan of a group's 4 rows of values in row order, total gets their sum
+// Inclusive scan of a group's 4 rows of values in row order, total gets their sum
 fn groupScan(values: vec4<u32>, localID: u32, total: ptr<function, u32>) -> vec4<u32> {
   // The previous scan may still be reading scanTemp
   workgroupBarrier();
@@ -28,5 +28,5 @@ fn groupScan(values: vec4<u32>, localID: u32, total: ptr<function, u32>) -> vec4
   // The last step stored sums of each half of the rows
   let rowTotals = scanTemp[buf][blockSize - 1u] + scanTemp[buf][blockSize / 2u - 1u];
   *total = rowTotals.x + rowTotals.y + rowTotals.z + rowTotals.w;
-  return inclusive - values + vec4<u32>(0u, rowTotals.x, rowTotals.x + rowTotals.y, *total - rowTotals.w);
+  return inclusive + vec4<u32>(0u, rowTotals.x, rowTotals.x + rowTotals.y, *total - rowTotals.w);
 }
