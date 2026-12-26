@@ -26,7 +26,7 @@ fn loadTile(k: u32) -> Neighbour {
 }
 
 fn limitSpeed(boid: ptr<function, Boid>) {
-  let speed = length((*boid).vel);
+  let speed = max(length((*boid).vel), 1e-20);
   let clampedSpeed = clamp(speed, params.minSpeed, params.maxSpeed);
   (*boid).vel *= clampedSpeed / speed;
 }
