@@ -1,4 +1,4 @@
-import{a as e,c as t,l as n,r,v as i}from"./gpu-B2t7Q68C.js";import{F as a,I as o,N as s,O as c,P as l,S as u,T as d,_ as f,n as p,t as m,v as h,w as g,x as _}from"./neighbours-CmuKAfVx.js";var v={label:`2d`,include:`// Shared by every 2D kernel\r
+import{_ as e,a as t,c as n,l as r,r as i}from"./gpu-BNP3NfTy.js";import{F as a,I as o,L as s,N as c,O as l,P as u,S as d,T as f,_ as p,n as m,t as h,v as g,w as _,x as v}from"./neighbours-B_uLOtEc.js";var y={label:`2d`,include:`// Shared by every 2D kernel\r
 \r
 struct Boid {\r
   pos : vec2<f32>,\r
@@ -22,9 +22,9 @@ fn getGridID(pos: vec2<f32>) -> u32 {\r
   return params.gridDimX * u32(y) + u32(x);\r
 }\r
 `,generateBoids:`@binding(0) @group(0) var<uniform> params : Params;\r
-@binding(1) @group(0) var<storage, read_write> boids : array<PackedBoid>;\r
-@binding(2) @group(0) var<storage, read_write> gridOffsetsIn : array<atomic<u32>>;\r
-@binding(3) @group(0) var<storage, read_write> grid : array<u32>;\r
+@binding(1) @group(0) var<storage, read_write> boidsIn : array<PackedBoid>;\r
+@binding(2) @group(0) var<storage, read_write> cells : array<u32>;\r
+@binding(3) @group(0) var<storage, read_write> gridOffsetsIn : array<atomic<u32>>;\r
 \r
 @compute @workgroup_size(boidBlockSize)\r
 fn main(@builtin(global_invocation_id) GlobalInvocationID : vec3<u32>) {\r
@@ -39,29 +39,30 @@ fn main(@builtin(global_invocation_id) GlobalInvocationID : vec3<u32>) {\r
     vec2<f32>(rand_pcg(base, -params.xBound, params.xBound), rand_pcg(base + 1u, -params.yBound, params.yBound)),\r
     vec2<f32>(rand_pcg(base + 2u, -params.maxSpeed, params.maxSpeed), rand_pcg(base + 3u, -params.maxSpeed, params.maxSpeed)),\r
   );\r
-  boids[index] = packBoid(boid);\r
+  boidsIn[index] = packBoid(boid);\r
 \r
-  // Bin into the first frame's grid, after that the boids kernel keeps it up to date\r
   let cell = getGridID(boid.pos);\r
-  grid[index] = packSlot(cell, atomicAdd(&gridOffsetsIn[cell], 1u));\r
+  cells[index] = cell;\r
+  atomicAdd(&gridOffsetsIn[cell], 1u);\r
 }\r
 `,boids:`@binding(0) @group(0) var<uniform> params : Params;\r
 @binding(1) @group(0) var<storage, read> boidsIn : array<PackedBoid>;\r
 @binding(2) @group(0) var<storage, read_write> boidsOut : array<PackedBoid>;\r
-@binding(3) @group(0) var<storage, read> sortedIndices : array<u32>;\r
-@binding(4) @group(0) var<storage, read> gridOffsets : array<u32>;\r
-@binding(5) @group(0) var<storage, read_write> gridOffsetsIn : array<atomic<u32>>;\r
-@binding(6) @group(0) var<storage, read_write> grid : array<u32>;\r
+@binding(3) @group(0) var<storage, read> cells : array<u32>;\r
+@binding(4) @group(0) var<storage, read_write> nextCells : array<u32>;\r
+@binding(5) @group(0) var<storage, read> gridOffsets : array<u32>;\r
+@binding(6) @group(0) var<storage, read_write> nextOffsets : array<atomic<u32>>;\r
+@binding(7) @group(0) var<storage, read_write> gridOffsetsIn : array<atomic<u32>>;\r
 // One packed rgba8 colour per pixel, rows from the bottom of the screen up.\r
 // Cleared to 0 each frame, which the display draws as the background.\r
-@binding(7) @group(0) var<storage, read_write> raster : array<u32>;\r
+@binding(8) @group(0) var<storage, read_write> raster : array<u32>;\r
 \r
 alias BoidVector = vec2<f32>;\r
 const rowCount = 3u;\r
 const zRadius = 0;\r
 \r
 // Neighbour rows staged once per group, as (pos, pull)\r
-var<workgroup> tile : array<vec4<f32>, tileSize>;\r
+var<workgroup> tile : array<vec4<f32>, tileSlots>;\r
 \r
 fn storeTile(k: u32, other: Neighbour) {\r
   tile[k] = vec4<f32>(other.pos, other.pull);\r
@@ -73,7 +74,7 @@ fn loadTile(k: u32) -> Neighbour {\r
 }\r
 \r
 fn limitSpeed(boid: ptr<function, Boid>) {\r
-  let speed = length((*boid).vel);\r
+  let speed = max(length((*boid).vel), 1e-20);\r
   let clampedSpeed = clamp(speed, params.minSpeed, params.maxSpeed);\r
   (*boid).vel *= clampedSpeed / speed;\r
 }\r
@@ -82,6 +83,10 @@ fn keepInBounds(boid: ptr<function, Boid>) {\r
   let bounds = vec2<f32>(params.xBound, params.yBound);\r
   let outside = step(bounds, abs((*boid).pos));\r
   (*boid).vel -= sign((*boid).pos) * outside * (params.turnSpeed * params.dt);\r
+}\r
+\r
+fn moved(boid: Boid, dt: f32) -> BoidVector {\r
+  return clamp(boid.pos + boid.vel * dt, -params.gridEdge, params.gridEdge);\r
 }\r
 \r
 @compute @workgroup_size(searchBlockSize)\r
@@ -94,28 +99,31 @@ fn main(@builtin(workgroup_id) GroupID : vec3<u32>, @builtin(local_invocation_in
   // Threads past the last boid still take part in the staging, as copies of the last boid\r
   let last = min(first + searchBlockSize, params.numBoids) - 1u;\r
   let index = first + localID;\r
-  var boid = unpackBoid(boidsIn[sortedIndices[min(index, last)]]);\r
+  let boid = unpackBoid(boidsIn[min(index, last)]);\r
+  var next = boid;\r
 \r
-  mergedBehaviours(&boid, localID);\r
-  limitSpeed(&boid);\r
-  keepInBounds(&boid);\r
+  mergedBehaviours(&next, localID);\r
+  limitSpeed(&next);\r
+  keepInBounds(&next);\r
 \r
-  boid.pos += boid.vel * params.dt;\r
-\r
-  // Written in cell order, so next frame's neighbour reads stay close together\r
   if (index < params.numBoids) {\r
-    boidsOut[index] = packBoid(boid);\r
-\r
-    // Bin the boid into next frame's grid, saving a separate update grid pass\r
-    let cell = getGridID(boid.pos);\r
-    grid[index] = packSlot(cell, atomicAdd(&gridOffsetsIn[cell], 1u));\r
+    let cell = cells[index];\r
+    next.pos = moved(next, params.dt);\r
+    if (getGridID(next.pos) != cell) {\r
+      next.pos = moved(boid, params.dt);\r
+    }\r
+    let place = atomicSub(&nextOffsets[cell], 1u) - 1u;\r
+    boidsOut[place] = packBoid(next);\r
+    let nextCell = getGridID(moved(next, params.nextDt));\r
+    nextCells[place] = nextCell;\r
+    atomicAdd(&gridOffsetsIn[nextCell], 1u);\r
 \r
     // Drawing here saves a separate pass over every boid\r
-    rasterizeBoid(boid);\r
+    rasterizeBoid(next);\r
   }\r
 }\r
 
-${m}
+${h}
 // Draws boids into the raster, for the 2D boids kernel\r
 \r
 const boidScale : f32 = 0.1;\r
@@ -154,4 +162,4 @@ fn rasterizeBoid(boid: Boid) {\r
     }\r
   }\r
 }\r
-`,viewBindings:[`raster`],boidBytes:16,searchBlockSize:64,tileSize:192,boidLimitPerGroup:1024},y=(e,n,r,i)=>{let a=_(e,`uint`,n*r).toReadOnly(),o=new t;return o.fragmentNode=p(()=>{let e=d(f),t=u(r-1).sub(e.y),o=a.element(t.mul(n).add(e.x));return h(o.equal(u(0)),c(...i,1),g(o))})(),o},b=[.19215687,.3019608,.4745098],x=async({device:t,renderer:c},u,d)=>{c.outputColorSpace=i;let f=await s(t,v,{renderWidth:`u32`,renderHeight:`u32`,viewportHalfSize:`vec2<f32>`,cameraPos:`vec2<f32>`}),{params:p}=f,m=new AbortController,h=o(u,m.signal),g=d,_=0,x=null,S=null,C=null,w=0,T=0,E=()=>{let i=Math.max(1,u.width),a=Math.max(1,u.height);(i!==w||a!==T)&&(S?.destroy(),C?.dispose(),S=r(t,i*a*4),w=i,T=a,C=y(e(c,S),i,a,b),x?x.material=C:x=new n(C),f.setViewBuffers({raster:S}))},D=()=>{h.resetView(Math.max(2,Math.sqrt(g)/10+l));let e=w/T,t=h.orthoSize*e-l,n=h.orthoSize-l,r=(Math.floor(t*2/a)+30)*2,i=Math.floor(n*2/a)+30;f.setup(g,r*i,{xBound:t,yBound:n,gridDimX:r,gridDimY:i})};return E(),D(),{boidLimit:f.boidLimit,frame:e=>{_>0&&(g=_,_=0,D()),E(),h.update(e);let n=w/T;p.set(`renderWidth`,w),p.set(`renderHeight`,T),p.set(`viewportHalfSize`,[h.orthoSize*n,h.orthoSize]),p.set(`cameraPos`,[h.x,h.y]);let r=t.createCommandEncoder();r.clearBuffer(S),f.encode(r,e),t.queue.submit([r.finish()]),x.render(c)},setNumBoids:e=>{_=Math.min(e,f.boidLimit)},dispose:()=>{m.abort(),f.dispose(),S?.destroy(),C?.dispose()}}};export{x as createSim};
+`,viewBindings:[`raster`],boidBytes:16,searchBlockSize:64,tileSize:189,boidLimitPerGroup:1024},b=(e,t,r,i)=>{let a=v(e,`uint`,t*r).toReadOnly(),o=new n;return o.fragmentNode=m(()=>{let e=f(p),n=d(r-1).sub(e.y),o=a.element(n.mul(t).add(e.x));return g(o.equal(d(0)),l(...i,1),_(o))})(),o},x=[.19215687,.3019608,.4745098],S=async({device:n,renderer:l},d,f)=>{l.outputColorSpace=e;let p=await c(n,y,{renderWidth:`u32`,renderHeight:`u32`,viewportHalfSize:`vec2<f32>`,cameraPos:`vec2<f32>`,gridEdge:`vec2<f32>`}),{params:m}=p,h=new AbortController,g=s(d,h.signal),_=f,v=0,S=null,C=null,w=null,T=0,E=0,D=()=>{let e=Math.max(1,d.width),a=Math.max(1,d.height);(e!==T||a!==E)&&(C?.destroy(),w?.dispose(),C=i(n,e*a*4),T=e,E=a,w=b(t(l,C),e,a,x),S?S.material=w:S=new r(w),p.setViewBuffers({raster:C}))},O=()=>{g.resetView(Math.max(2,Math.sqrt(_)/10+u));let e=T/E,t=g.orthoSize*e-u,n=g.orthoSize-u,r=(Math.floor(t*2/o)+30)*2,i=Math.floor(n*2/o)+30;p.setup(_,r*i,{xBound:t,yBound:n,gridDimX:r,gridDimY:i,gridEdge:a(r,i)})};return D(),O(),{boidLimit:p.boidLimit,frame:e=>{v>0&&(_=v,v=0,O()),D(),g.update(e);let t=T/E;m.set(`renderWidth`,T),m.set(`renderHeight`,E),m.set(`viewportHalfSize`,[g.orthoSize*t,g.orthoSize]),m.set(`cameraPos`,[g.x,g.y]);let r=n.createCommandEncoder();r.clearBuffer(C),p.encode(r,e),n.queue.submit([r.finish()]),S.render(l)},setNumBoids:e=>{v=Math.min(e,p.boidLimit)},dispose:()=>{h.abort(),p.dispose(),C?.destroy(),w?.dispose()}}};export{S as createSim};
