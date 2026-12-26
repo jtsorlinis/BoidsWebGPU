@@ -4,6 +4,7 @@
 const farAway = 1e18;
 
 var<workgroup> firstCell: u32;
+var<workgroup> lastCell: u32;
 var<workgroup> rowStart: u32;
 var<workgroup> rowEnd: u32;
 
@@ -23,15 +24,15 @@ fn loadNeighbour(index: u32) -> Neighbour {
   return Neighbour(boid.pos, getPull(boid));
 }
 
-fn addNeighbour(pos: BoidVector, otherPos: BoidVector, otherPull: BoidVector, pull: ptr<function, BoidVector>, close: ptr<function, BoidVector>, neighbours: ptr<function, u32>) {
-  let diff = pos - otherPos;
+fn addNeighbour(pos: BoidVector, other: Neighbour, pull: ptr<function, BoidVector>, close: ptr<function, BoidVector>, neighbours: ptr<function, u32>) {
+  let diff = pos - other.pos;
   let distSq = dot(diff, diff);
   let visible = distSq < params.visualRangeSq;
   if (distSq < params.minDistanceSq) {
     *close += diff * (1.0 / max(distSq, 1e-20) - params.invMinDistanceSq);
   }
   if (visible) {
-    *pull += otherPull;
+    *pull += other.pull;
     *neighbours += 1u;
   }
 }
@@ -66,7 +67,11 @@ fn mergedBehaviours(boid: ptr<function, Boid>, localID: u32) {
   if (localID == 0u) {
     firstCell = cell;
   }
+  if (localID == searchBlockSize - 1u) {
+    lastCell = cell;
+  }
   workgroupBarrier();
+  let sparse = lastCell - firstCell >= params.gridDimX - 6u;
   let zStep = params.gridDimX * params.gridDimY;
   var rowCell = cell - params.gridDimX - zRadius * zStep;
   var start = gridOffsets[rowCell - 2u];
@@ -89,34 +94,29 @@ fn mergedBehaviours(boid: ptr<function, Boid>, localID: u32) {
         storeTile(k, loadNeighbour(sortedIndices[tileStart + k]));
       }
     }
+    if (localID < 3u) {
+      storeTile(tileCount + localID, Neighbour(BoidVector(farAway), BoidVector()));
+    }
     workgroupBarrier();
 
-    if (row + 1u < rowCount) {
+    if (row < rowCount - 1u) {
       rowCell += select(params.gridDimX, zStep - 2u * params.gridDimX, row % 3u == 2u);
     }
     let nextStart = gridOffsets[rowCell - 2u];
     let nextEnd = gridOffsets[rowCell + 3u];
 
-    var j = min(start - tileStart, tileSize);
-    let tileEnd = min(end - tileStart, tileSize);
-    for (; j + 3u < tileEnd; j += 4u) {
+    let tileEnd = min(end - tileStart, tileCount);
+    var j = min(start - tileStart, tileEnd);
+    if (sparse) {
+      for (; ((tileEnd - j) & 3u) != 0u; j += 1u) {
+        addNeighbour(pos, loadTile(j), &pull, &close, &neighbours);
+      }
+    }
+    let paddedEnd = j + ((tileEnd - j + 3u) & ~3u);
+    for (; j != paddedEnd; j += 4u) {
       addNeighbours(pos, loadTile(j), loadTile(j + 1u), loadTile(j + 2u), loadTile(j + 3u), &pull, &close, &neighbours);
     }
-    // At most three entries remain. Clamp the reads and move missing entries out of range.
-    // When tileEnd is zero, j is also zero. The unsigned subtraction
-    // wraps and the three masked reads stay at indices 0, 1 and 2.
-    let last = tileEnd - 1u;
-    let j0 = min(j, last);
-    let j1 = min(j + 1u, last);
-    let j2 = min(j + 2u, last);
-    let o0 = loadTile(j0);
-    let o1 = loadTile(j1);
-    let o2 = loadTile(j2);
-    addNeighbour(pos, select(BoidVector(farAway), o0.pos, j < tileEnd), o0.pull, &pull, &close, &neighbours);
-    addNeighbour(pos, select(BoidVector(farAway), o1.pos, j + 1u < tileEnd), o1.pull, &pull, &close, &neighbours);
-    addNeighbour(pos, select(BoidVector(farAway), o2.pos, j + 2u < tileEnd), o2.pull, &pull, &close, &neighbours);
-
-    if (end - tileStart > tileSize) {
+    if (end - tileStart > tileCount) {
       longRows |= rowBit;
     }
     rowBit <<= 1u;
@@ -131,8 +131,7 @@ fn mergedBehaviours(boid: ptr<function, Boid>, localID: u32) {
     let end = gridOffsets[cell + offset + 3u];
     var j = max(gridOffsets[cell + offset - 2u], gridOffsets[firstCell + offset - 2u] + tileSize);
     for (; j < end; j += 1u) {
-      let other = loadNeighbour(sortedIndices[j]);
-      addNeighbour(pos, other.pos, other.pull, &pull, &close, &neighbours);
+      addNeighbour(pos, loadNeighbour(sortedIndices[j]), &pull, &close, &neighbours);
     }
   }
 

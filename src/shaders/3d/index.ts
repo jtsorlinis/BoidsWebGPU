@@ -44,7 +44,7 @@ export const kernels3d: BoidKernels = {
   boidBytes: 24,
   searchBlockSize: 64,
   // Keep the tile and shared row range within 5,376 bytes on the RTX 4070
-  tileSize: 222,
+  tileSize: 219,
   boidLimitPerGroup: 256,
 };
 

@@ -50,6 +50,8 @@ const blockSize: u32 = ${blockSize};
 const blockCells: u32 = ${blockCells};
 const searchBlockSize: u32 = ${kernels.searchBlockSize};
 const tileSize: u32 = ${kernels.tileSize};
+// The tile ends with three entries out of everyone's range
+const tileSlots: u32 = tileSize + 3u;
 // Passes for a group to stage a full tile, one boid per thread each pass
 const stagePasses: u32 = (tileSize + searchBlockSize - 1u) / searchBlockSize;
 

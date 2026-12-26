@@ -12,8 +12,8 @@ const rowCount = 9u;
 const zRadius = 1;
 
 // Neighbour rows staged once per group, as (pos, pull.x) and pull.yz
-var<workgroup> tilePosPullX : array<vec4<f32>, tileSize>;
-var<workgroup> tilePullYZ : array<vec2<f32>, tileSize>;
+var<workgroup> tilePosPullX : array<vec4<f32>, tileSlots>;
+var<workgroup> tilePullYZ : array<vec2<f32>, tileSlots>;
 
 fn storeTile(k: u32, other: Neighbour) {
   tilePosPullX[k] = vec4<f32>(other.pos, other.pull.x);

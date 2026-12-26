@@ -24,7 +24,7 @@ export const kernels2d: BoidKernels = {
   viewBindings: ["raster"],
   boidBytes: 16,
   searchBlockSize: 64,
-  tileSize: 192,
+  tileSize: 189,
   boidLimitPerGroup: 1024,
 };
 
