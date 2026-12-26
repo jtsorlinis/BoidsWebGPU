@@ -86,7 +86,8 @@ fn main(@builtin(global_invocation_id) id : vec3<u32>, @builtin(local_invocation
       }
     }
     let shadowPos = toTexels(bird.pos);
-    isNear = all(shadowPos > params.nearMin) && all(shadowPos.xy < params.nearMax);
+    isNear = all(shadowPos > params.nearMin) && all(shadowPos.xy < params.nearMax) &&
+      all(bird.pos * vec3<f32>(1.0, 1.0, -1.0) > params.nearCorner);
   }
 
   var slot = vec2<u32>();

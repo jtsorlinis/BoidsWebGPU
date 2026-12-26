@@ -65,11 +65,9 @@ const ambientIntensity = Math.PI;
 // Simulation Z has the opposite sign to the scene's
 const flipZ = new Vector3(1, 1, -1);
 const shadowMapSize = 8192;
-// Small flocks keep the single draw for all passes
-const singleDrawLimit = 1 << 16;
 // From about here cullBirds draws the far shadow map faster than the hardware
 const drawnShadowLimit = 3 << 18;
-// Once the birds are culled, the far shadow camera only sees this layer
+// With birds, the far shadow camera only sees this layer
 const farShadowLayer = 1;
 // Around what the near cascade covers, for a bird's wings, the shadow filter and
 // the end of the cascade, which three.js's frustum for it falls just short of
@@ -118,6 +116,7 @@ export const createSim = async (
     shadowSize: "vec2<f32>",
     nearMin: "vec3<f32>",
     nearMax: "vec2<f32>",
+    nearCorner: "vec3<f32>",
     gridEdge: "vec3<f32>",
   });
 
@@ -257,12 +256,11 @@ export const createSim = async (
   // Draws the boids just written, as the shape picked
   const showBoids = () => {
     for (let i = 0; i < birdMeshes.length; ++i) {
-      birdMeshes[i].visible = birds && !computeShadows && compute.current === i;
-      triangleMeshes[i].visible = !birds && compute.current === i;
+      const current = compute.current === i;
+      triangleMeshes[i].visible = !birds && current;
+      visibleBirdMeshes[i].visible = birds && current;
+      birdMeshes[i].visible = birds && current && !computeShadows;
     }
-    visibleBirdMeshes.forEach((mesh, i) => {
-      mesh.visible = birds && compute.current === i;
-    });
   };
 
   const disposeMeshes = () => {
@@ -278,7 +276,6 @@ export const createSim = async (
   // A cascade is sampled only at its slice of camera depth. Skip its shadow
   // pass when neither the floor nor the flock can receive a shadow there.
   const updateShadowVisibility = () => {
-    if (!csm.camera) return;
     camera.updateMatrixWorld();
     viewBounds.copy(receivers).applyMatrix4(camera.matrixWorldInverse);
     const far = Math.min(camera.far, csm.maxFar);
@@ -296,20 +293,14 @@ export const createSim = async (
     csm.maxFar = shadowDistance;
     // Far enough back towards the sun to catch every boid between it and the view
     csm.lightMargin = spaceBounds * 4;
-    const far = csm.lightMargin + shadowDistance * 2;
-    for (const { shadow } of [sun, ...csm.lights]) {
-      shadow!.camera.far = far;
-      shadow!.camera.updateProjectionMatrix();
+    for (const { shadow } of csm.lights) {
+      shadow!.camera.far = csm.lightMargin + shadowDistance * 2;
     }
+    csm.updateFrustums();
 
     const fadeNearSq = (0.95 * shadowDistance) ** 2;
     shadowFadeScale.value = 1 / (shadowDistance ** 2 - fadeNearSq);
     shadowFadeBias.value = -fadeNearSq * shadowFadeScale.value;
-
-    // The cascades are made on the first render, after that they need updating
-    if (csm.camera) {
-      csm.updateFrustums();
-    }
   };
 
   const createShadowDepth = (texels: number) => {
@@ -376,34 +367,31 @@ export const createSim = async (
       );
     triangleMeshes = meshes(triangles, false);
     birdMeshes = meshes(birdGeometry, true);
-    visibleBirdMeshes = [];
+    for (const mesh of birdMeshes) mesh.layers.set(farShadowLayer);
+    visibleBirdMeshes = buffers.map((boids, i) =>
+      createMesh(
+        visibleBirds,
+        createBoidMaterial(boids, numBoids, true, buffers[1 - i]),
+      ),
+    );
+    device.queue.writeBuffer(
+      birdDraws,
+      0,
+      new Uint32Array([0, 1, 0, 0, 0, 1, numBoids * 9, 0]),
+    );
 
     computeShadows =
       numBoids > drawnShadowLimit &&
       device.limits.maxStorageBufferBindingSize >= mapSize * mapSize * 4;
     shadowCopy.visible = computeShadows;
     createShadowDepth(1);
-
-    if (numBoids > singleDrawLimit) {
-      for (const mesh of birdMeshes) mesh.layers.set(farShadowLayer);
-      visibleBirdMeshes = buffers.map((boids, i) =>
-        createMesh(
-          visibleBirds,
-          createBoidMaterial(boids, numBoids, true, buffers[1 - i]),
-        ),
-      );
-      device.queue.writeBuffer(
-        birdDraws,
-        0,
-        new Uint32Array([0, 1, 0, 0, 0, 1, numBoids * 9, 0]),
-      );
-    }
     showBoids();
   };
 
   const worldToPixel = new Matrix4();
   const worldToShadow = new Matrix4();
   const shadowBounds = new Box3();
+  const nearCorner = new Vector3();
   const point = new Vector3();
 
   // Where cullBirds draws the far shadow map, and which birds it lists for the near one
@@ -427,14 +415,16 @@ export const createSim = async (
     shadowArea.value.set(x, y, width, height);
     worldToShadow.premultiply(new Matrix4().makeTranslation(-x, -y, 0));
 
-    // Birds between the sun and what the camera sees of the near cascade
+    // Birds between the sun and what the camera sees of the near cascade. The light goes
+    // towards -X, -Y and -Z, so none of them lies beyond the lowest corner of that.
     shadowBounds.makeEmpty();
+    nearCorner.setScalar(Infinity);
     if (near.autoUpdate) {
       const { vertices } = csm.frustums[0];
       for (const corner of [...vertices.near, ...vertices.far]) {
-        shadowBounds.expandByPoint(
-          point.copy(corner).applyMatrix4(camera.matrixWorld).applyMatrix4(worldToShadow),
-        );
+        point.copy(corner).applyMatrix4(camera.matrixWorld);
+        nearCorner.min(point);
+        shadowBounds.expandByPoint(point.applyMatrix4(worldToShadow));
       }
       const { left, right, top, bottom, near: start, far: end } = far.camera;
       point.set(mapSize / (right - left), mapSize / (top - bottom), 1 / (end - start));
@@ -446,12 +436,12 @@ export const createSim = async (
     params.set("shadowSize", [width, height]);
     params.set("nearMin", shadowBounds.min.toArray());
     params.set("nearMax", [shadowBounds.max.x, shadowBounds.max.y]);
+    params.set("nearCorner", nearCorner.subScalar(nearMargin).toArray());
   };
 
-  // Most birds are smaller than a pixel: list the triangles that cover a pixel
-  // centre in the view about to be drawn
+  // In a large flock most birds are smaller than a pixel: list the triangles that cover
+  // a pixel centre in the view about to be drawn
   const cullBirdsInView = (encoder: GPUCommandEncoder) => {
-    camera.updateMatrixWorld();
     worldToPixel
       .makeScale(viewWidth / 2, viewHeight / 2, 1)
       .setPosition(viewWidth / 2, viewHeight / 2, 0)
@@ -461,7 +451,7 @@ export const createSim = async (
     compute.params.set("worldToPixel", worldToPixel.elements);
     compute.params.set("viewSize", [viewWidth, viewHeight]);
     compute.params.set("nearPlane", camera.near);
-    if (csm.camera) placeShadows();
+    placeShadows();
     compute.params.update();
     // Grows in steps of 8M texels, as the area depends on the window's shape
     const texels = shadowArea.value.z * shadowArea.value.w;
@@ -480,6 +470,8 @@ export const createSim = async (
     pass.end();
   };
 
+  // three.js makes the cascades on its first render, and setup needs them
+  renderer.render(scene, camera);
   setup();
 
   const frame = (deltaTime: number) => {
@@ -495,20 +487,17 @@ export const createSim = async (
       viewHeight = canvas.height;
       camera.aspect = viewWidth / viewHeight;
       camera.updateProjectionMatrix();
-      if (csm.camera) {
-        csm.updateFrustums();
-      }
+      csm.updateFrustums();
     }
     controls.update(deltaTime);
     updateShadowVisibility();
 
     const encoder = device.createCommandEncoder();
     compute.encode(encoder, deltaTime);
-    const culled = birds && numBoids > singleDrawLimit;
-    if (culled) {
+    if (birds) {
       cullBirdsInView(encoder);
     }
-    csm.lights[1]?.shadow!.camera.layers.set(culled ? farShadowLayer : 0);
+    csm.lights[1].shadow!.camera.layers.set(birds ? farShadowLayer : 0);
     device.queue.submit([encoder.finish()]);
 
     showBoids();
