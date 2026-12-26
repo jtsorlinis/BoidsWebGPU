@@ -5,7 +5,6 @@
 @binding(4) @group(0) var<storage, read> gridOffsets : array<u32>;
 @binding(5) @group(0) var<storage, read_write> gridOffsetsIn : array<atomic<u32>>;
 @binding(6) @group(0) var<storage, read_write> grid : array<u32>;
-@binding(7) @group(0) var<storage, read_write> shadowDraw : array<u32>;
 
 alias BoidVector = vec3<f32>;
 const rowCount = 9u;
@@ -62,17 +61,5 @@ fn main(@builtin(workgroup_id) GroupID : vec3<u32>, @builtin(local_invocation_in
     // Bin the boid into next frame's grid, saving a separate update grid pass
     let cell = getGridID(boid.pos);
     grid[index] = packSlot(cell, atomicAdd(&gridOffsetsIn[cell], 1u));
-  }
-
-  // The output is in the input grid's cell order, with z as the major axis.
-  // Round up to whole instances so we only omit entire out-of-range batches.
-  if (index == 0u) {
-    var count = params.numBoids;
-    let plane = i32(floor(params.shadowZ * params.gridInverseCellSize)) + i32(params.gridDimZ / 2u) + 1;
-    if (plane < i32(params.gridDimZ)) {
-      count = gridOffsets[u32(max(0, plane)) * params.gridDimX * params.gridDimY];
-    }
-    shadowDraw[0] = birdsPerInstance * 9u;
-    shadowDraw[1] = (count + birdsPerInstance - 1u) / birdsPerInstance;
   }
 }

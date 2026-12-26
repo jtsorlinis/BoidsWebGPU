@@ -2,21 +2,26 @@ import {
   Color,
   DoubleSide,
   MeshStandardNodeMaterial,
+  type Node,
+  NodeMaterial,
   type StorageBufferAttribute,
+  type StorageBufferNode,
 } from "three/webgpu";
 import {
   Fn,
-  instanceIndex,
   mix,
   normalWorldGeometry,
+  positionGeometry,
   pow,
   sRGBTransferEOTF,
-  select,
+  screenCoordinate,
   smoothstep,
   storage,
   uint,
-  uniform,
+  uvec2,
+  vec2,
   vec3,
+  vec4,
   vertexIndex,
   wgsl,
   wgslFn,
@@ -32,14 +37,12 @@ import generateBoids3d from "./compute/generateBoids3d.wgsl?raw";
 export { default as buildBirdArgs } from "./compute/buildBirdArgs.wgsl?raw";
 export const cullBirds = `${cullBirds3d}\n${birdShape}`;
 
-export const birdsPerInstance = 256;
-
 export const kernels3d: BoidKernels = {
   label: "3d",
   include,
   generateBoids: generateBoids3d,
-  boids: `${boids3d}\n${neighbours}\nconst birdsPerInstance = ${birdsPerInstance}u;`,
-  viewBindings: ["shadowDraw"],
+  boids: `${boids3d}\n${neighbours}`,
+  viewBindings: [],
   // A PackedBoid
   boidBytes: 24,
   searchBlockSize: 64,
@@ -89,17 +92,10 @@ export const createBoidMaterial = (
   // Each boid is 6 floats, see PackedBoid
   const packed = storage(boids, "float", numBoids * 6).toReadOnly();
   const vertices = birds ? 9 : 3;
-  let vertex = birds
-    ? instanceIndex.mul(birdsPerInstance * 9).add(vertexIndex)
-    : vertexIndex;
+  let vertex: Node<"uint"> = vertexIndex;
   if (triangles) {
-    const visible = storage(triangles, "uint", numBoids * 3).toReadOnly();
-    vertex = visible.element(vertexIndex.div(3)).mul(3).add(vertexIndex.mod(3));
-  } else if (birds && numBoids % birdsPerInstance !== 0) {
-    // Collapse any padding in the final instance to the first bird's beak.
-    // A literal here would compile a new shader for every slider position.
-    const vertexCount = uniform(numBoids * vertices, "uint");
-    vertex = select(vertex.lessThan(vertexCount), vertex, uint(0));
+    const listed = storage(triangles, "uint", numBoids * 6).toReadOnly();
+    vertex = listed.element(vertexIndex.div(3)).mul(3).add(vertexIndex.mod(3));
   }
   const boid = vertex.div(vertices).mul(6);
 
@@ -124,6 +120,27 @@ export const createBoidMaterial = (
     ),
     corner: vertex.mod(vertices),
   });
+  return material;
+};
+
+// Copies the shadow map cullBirds drew into three.js's, where area is the flock's part
+// of the map (x, y, width and height in texels)
+export const createShadowCopyMaterial = (
+  depths: StorageBufferNode<"float">,
+  area: Node<"vec4">,
+  mapSize: number,
+) => {
+  const material = new NodeMaterial();
+  // Otherwise three.js draws it with the shadow material, which ignores the vertexNode
+  material.allowOverride = false;
+  material.colorWrite = false;
+  const corner = positionGeometry.xy.mul(vec2(1, -1)).add(0.5);
+  const texel = area.xy.add(corner.mul(area.zw)).div(mapSize);
+  material.vertexNode = vec4(texel.x.mul(2).sub(1), texel.y.mul(-2).add(1), 0, 1);
+  const slot = uvec2(screenCoordinate.sub(area.xy));
+  material.depthNode = depths
+    .element(slot.y.mul(uint(area.z)).add(slot.x))
+    .oneMinus();
   return material;
 };
 
