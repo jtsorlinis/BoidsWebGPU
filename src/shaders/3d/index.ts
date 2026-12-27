@@ -51,25 +51,6 @@ export const kernels3d: BoidKernels = {
   boidLimitPerGroup: 256,
 };
 
-const triangleVertex = wgslFn(`
-fn triangleVertex(pos: vec3<f32>, vel: vec3<f32>, corner: u32) -> vec3<f32> {
-  const halfPi = 1.57079632679;
-  const boidScale = 0.1;
-
-  // The triangle's corners: (-0.4, -0.5), (0, 0.5), (0.4, -0.5)
-  let local = vec3<f32>((f32(corner) - 1.0) * 0.4, select(-0.5, 0.5, corner == 1u), 0.0);
-  var v = local * boidScale;
-
-  let pitch = atan2(vel.y, length(vel.xz)) - halfPi;
-  v = vec3<f32>(-v.y * sin(pitch) + v.x * cos(pitch), v.y * cos(pitch) + v.x * sin(pitch), v.z);
-  let yaw = atan2(vel.x, vel.z) - halfPi;
-  v = vec3<f32>(v.x * cos(yaw) + v.z * sin(yaw), v.y, v.z * cos(yaw) - v.x * sin(yaw));
-
-  let world = v + pos;
-  return vec3<f32>(world.xy, -world.z);
-}
-`);
-
 const birdVertex = wgslFn(
   `
 fn birdVertex(pos: vec3<f32>, vel: vec3<f32>, corner: u32) -> vec3<f32> {
@@ -80,24 +61,20 @@ fn birdVertex(pos: vec3<f32>, vel: vec3<f32>, corner: u32) -> vec3<f32> {
   [wgsl(birdShape)],
 );
 
-// Places each boid's triangle or bird from a boid buffer, or just the bird
-// triangles listed
+// Places each boid's bird from a boid buffer, or just the triangles listed
 export const createBoidMaterial = (
   boids: StorageBufferAttribute,
   numBoids: number,
-  birds: boolean,
   triangles?: StorageBufferAttribute,
 ) => {
-  const boidVertex = birds ? birdVertex : triangleVertex;
   // Each boid is 6 floats, see PackedBoid
   const packed = storage(boids, "float", numBoids * 6).toReadOnly();
-  const vertices = birds ? 9 : 3;
   let vertex: Node<"uint"> = vertexIndex;
   if (triangles) {
     const listed = storage(triangles, "uint", numBoids * 6).toReadOnly();
     vertex = listed.element(vertexIndex.div(3)).mul(3).add(vertexIndex.mod(3));
   }
-  const boid = vertex.div(vertices).mul(6);
+  const boid = vertex.div(9).mul(6);
 
   // Flat triangles, so their normals face whichever side is visible, and follow the wings
   const material = new MeshStandardNodeMaterial({
@@ -107,7 +84,7 @@ export const createBoidMaterial = (
     side: DoubleSide,
     flatShading: true,
   });
-  material.positionNode = boidVertex({
+  material.positionNode = birdVertex({
     pos: vec3(
       packed.element(boid),
       packed.element(boid.add(1)),
@@ -118,7 +95,7 @@ export const createBoidMaterial = (
       packed.element(boid.add(4)),
       packed.element(boid.add(5)),
     ),
-    corner: vertex.mod(vertices),
+    corner: vertex.mod(9),
   });
   return material;
 };

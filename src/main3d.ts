@@ -67,7 +67,7 @@ const flipZ = new Vector3(1, 1, -1);
 const shadowMapSize = 8192;
 // From about here cullBirds draws the far shadow map faster than the hardware
 const drawnShadowLimit = 3 << 18;
-// With birds, the far shadow camera only sees this layer
+// The far shadow camera only sees this layer
 const farShadowLayer = 1;
 // Around what the near cascade covers, for a bird's wings, the shadow filter and
 // the end of the cascade, which three.js's frustum for it falls just short of
@@ -199,15 +199,14 @@ export const createSim = async (
   floor.receiveShadow = true;
   scene.add(floor);
 
-  const triangles = new BufferGeometry();
   const birdGeometry = new BufferGeometry();
   const visibleBirds = new BufferGeometry();
   // The GPU fills in the count, but three.js skips a draw with no range
   visibleBirds.setDrawRange(0, 3);
   visibleBirds.setIndirect(indirect);
 
-  // Three caches the shadow material per mesh. Keep the position shader
-  // and buffer fixed for each mesh, including when switching shapes.
+  // Three caches the shadow material per mesh, so keep the position shader
+  // and buffer fixed for each mesh.
   const createMesh = (geometry: BufferGeometry, material: MeshStandardNodeMaterial) => {
     const mesh = new Mesh(geometry, material);
     mesh.frustumCulled = false;
@@ -247,24 +246,20 @@ export const createSim = async (
   let viewHeight = 0;
 
   // One of each for each boid buffer, the boids are drawn from whichever was just written
-  let triangleMeshes: ReturnType<typeof createMesh>[] = [];
-  let birdMeshes: typeof triangleMeshes = [];
-  let visibleBirdMeshes: typeof triangleMeshes = [];
-  // On to begin with, like the card's switch
-  let birds = true;
+  let birdMeshes: ReturnType<typeof createMesh>[] = [];
+  let visibleBirdMeshes: typeof birdMeshes = [];
 
-  // Draws the boids just written, as the shape picked
+  // Draws the boids just written
   const showBoids = () => {
     for (let i = 0; i < birdMeshes.length; ++i) {
       const current = compute.current === i;
-      triangleMeshes[i].visible = !birds && current;
-      visibleBirdMeshes[i].visible = birds && current;
-      birdMeshes[i].visible = birds && current && !computeShadows;
+      visibleBirdMeshes[i].visible = current;
+      birdMeshes[i].visible = current && !computeShadows;
     }
   };
 
   const disposeMeshes = () => {
-    for (const mesh of [...triangleMeshes, ...birdMeshes, ...visibleBirdMeshes]) {
+    for (const mesh of [...birdMeshes, ...visibleBirdMeshes]) {
       scene.remove(mesh);
       mesh.material.dispose();
     }
@@ -354,24 +349,19 @@ export const createSim = async (
       gridEdge,
     });
 
-    triangles.setDrawRange(0, numBoids * 3);
     birdGeometry.setDrawRange(0, numBoids * 9);
 
-    // Only the shape that's drawn gets its shaders built
     const buffers = compute.boidBuffers.map((boids) =>
       shareWithRenderer(renderer, boids),
     );
-    const meshes = (geometry: BufferGeometry, birds: boolean) =>
-      buffers.map((boids) =>
-        createMesh(geometry, createBoidMaterial(boids, numBoids, birds)),
-      );
-    triangleMeshes = meshes(triangles, false);
-    birdMeshes = meshes(birdGeometry, true);
+    birdMeshes = buffers.map((boids) =>
+      createMesh(birdGeometry, createBoidMaterial(boids, numBoids)),
+    );
     for (const mesh of birdMeshes) mesh.layers.set(farShadowLayer);
     visibleBirdMeshes = buffers.map((boids, i) =>
       createMesh(
         visibleBirds,
-        createBoidMaterial(boids, numBoids, true, buffers[1 - i]),
+        createBoidMaterial(boids, numBoids, buffers[1 - i]),
       ),
     );
     device.queue.writeBuffer(
@@ -472,6 +462,7 @@ export const createSim = async (
 
   // three.js makes the cascades on its first render, and setup needs them
   renderer.render(scene, camera);
+  csm.lights[1].shadow!.camera.layers.set(farShadowLayer);
   setup();
 
   const frame = (deltaTime: number) => {
@@ -494,10 +485,7 @@ export const createSim = async (
 
     const encoder = device.createCommandEncoder();
     compute.encode(encoder, deltaTime);
-    if (birds) {
-      cullBirdsInView(encoder);
-    }
-    csm.lights[1].shadow!.camera.layers.set(birds ? farShadowLayer : 0);
+    cullBirdsInView(encoder);
     device.queue.submit([encoder.finish()]);
 
     showBoids();
@@ -509,9 +497,6 @@ export const createSim = async (
     frame,
     setNumBoids: (count: number) => {
       pendingNumBoids = Math.min(count, compute.boidLimit);
-    },
-    setBirds: (enabled: boolean) => {
-      birds = enabled;
     },
     dispose: () => {
       abort.abort();
@@ -528,7 +513,6 @@ export const createSim = async (
       sun.shadow.dispose();
       floorGeometry.dispose();
       floorMaterial.dispose();
-      triangles.dispose();
       birdGeometry.dispose();
       visibleBirds.dispose();
     },
